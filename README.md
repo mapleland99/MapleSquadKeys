@@ -39,6 +39,8 @@ PC에 저장하는 것: `%APPDATA%\MapleSquad\` 의 설정(`buffs.txt`), 연결 
 ## Microsoft Store
 
 Microsoft Store 등록을 신청해 **심사 중**입니다 (앱 이름 ‘메랜99 단축키’). 게시되면 여기에 스토어 링크를 붙입니다.
+
+![Partner Center — 메랜99 단축키 In certification (2026-11-30)](docs/ms-store-review.png)
 스토어 심사는 마이크로소프트의 보안·정책 검사이고, 메이플랜드 운영 측의 허가와는 별개입니다.
 
 ## 직접 빌드하기 (설치할 것 없음)
