@@ -709,7 +709,7 @@ class BuffSettingsForm : Form
 
         enabled.Text = "버프 타이머 켜기 (켜 두면 사이트를 닫아도 프로그램이 계속 켜져 있어요)";
         enabled.AutoSize = true; enabled.Location = new Point(16, 74); enabled.Checked = cfg.Enabled;
-        gameOnly.Text = "메이플스토리 월드 창이 앞에 있을 때만 반응 (다른 프로그램·게임 채팅 중(Enter)엔 무시)";
+        gameOnly.Text = "게임 창이 앞에 있을 때만 반응 (다른 프로그램·게임 채팅 중(Enter)엔 무시)";
         gameOnly.AutoSize = true; gameOnly.Location = new Point(16, 98); gameOnly.Checked = cfg.GameOnly;
 
         grid.Location = new Point(14, 126); grid.Size = new Size(652, 228);
