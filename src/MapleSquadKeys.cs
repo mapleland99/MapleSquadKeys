@@ -30,8 +30,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("메랜99 타이머 단축키")]
 [assembly: System.Reflection.AssemblyProduct("메랜99")]
-[assembly: System.Reflection.AssemblyVersion("1.5.5.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.5.5.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.6.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.5.6.0")]
 
 static class Program
 {
@@ -347,7 +347,9 @@ class KeyWatcher : IDisposable
             var sb = new StringBuilder(256); GetWindowText(fg, sb, 256);
             string title = sb.ToString().ToLowerInvariant();
             return pn == "msw.exe" || pn.StartsWith("msw") || pn.Contains("maplestoryworlds") || pn.Contains("maple")
-                || title.Contains("maplestory") || title.Contains("메이플");
+                || title.Contains("maplestory") || title.Contains("메이플")
+                // 원격 플레이: Parsec 창(parsecd.exe)으로 다른 PC의 게임을 하는 경우도 게임 창으로 봄 (유저 2026-11-30 ‘parsec 으로 넘어가면 동작 안 함’)
+                || pn == "parsecd.exe" || pn.StartsWith("parsec") || title.StartsWith("parsec");
         }
         catch { return false; }
     }
@@ -1260,7 +1262,7 @@ class KeysApp : ApplicationContext
         {
             var req = (HttpWebRequest)WebRequest.Create(Program.SITE + path);
             req.Method = method; req.Timeout = 6000; req.ReadWriteTimeout = 6000;
-            req.UserAgent = "MapleSquadKeys/1.5.5"; req.Headers["X-Keys-Token"] = token ?? "";
+            req.UserAgent = "MapleSquadKeys/1.5.6"; req.Headers["X-Keys-Token"] = token ?? "";
             if (body != null)
             {
                 byte[] b = Encoding.UTF8.GetBytes(body);
@@ -1598,7 +1600,7 @@ static class SiteSound
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/api/tts?t=" + Uri.EscapeDataString(text));
-                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.5.5";
+                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.5.6";
                 using (var res = (HttpWebResponse)req.GetResponse())
                 using (var s = res.GetResponseStream())
                 using (var ms = new MemoryStream()) { s.CopyTo(ms); wav = ms.ToArray(); }
