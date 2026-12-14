@@ -1,0 +1,210 @@
+// 버프 타이머 설정 창
+import AppKit
+
+final class SettingsWindow: NSWindowController, NSWindowDelegate {
+    var cfg: BuffConfig
+    var onChange: ((BuffConfig) -> Void)?
+    var onClose: (() -> Void)?
+    var onCapture: ((Bool) -> Void)?          // 키 정하는 동안 버프 키 감지를 멈춤
+    private let list = NSStackView()
+    private var captureMonitor: Any?
+    private var captureIndex = -1
+    private var keyButtons: [NSButton] = []
+    private let statusLabel = NSTextField(labelWithString: "")
+
+    init(cfg: BuffConfig) {
+        self.cfg = cfg
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        w.title = "\(APP_NAME) — 버프 타이머 설정"
+        w.minSize = NSSize(width: 680, height: 420)
+        super.init(window: w)
+        w.delegate = self
+        build()
+        w.center()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func changed() { cfg.save(); onChange?(cfg) }
+
+    // MARK: 화면
+    private func check(_ title: String, _ on: Bool, _ sel: Selector) -> NSButton {
+        let b = NSButton(checkboxWithTitle: title, target: self, action: sel)
+        b.state = on ? .on : .off
+        return b
+    }
+
+    private func build() {
+        guard let content = window?.contentView else { return }
+        let root = NSStackView(); root.orientation = .vertical; root.alignment = .leading; root.spacing = 10
+        root.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+        root.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(root)
+        NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                                     root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor)])
+
+        let intro = NSTextField(wrappingLabelWithString: "게임에서 쓰는 버프 키를 ‘키 정하기’로 눌러 정하면, 그 키를 누를 때 남은 시간을 게임 위 작은 창에 보여 주고 끝나기 전에 음성으로 알려 줘요. 키는 막지 않고 그대로 게임에 가요.")
+        intro.textColor = .secondaryLabelColor
+        intro.preferredMaxLayoutWidth = 680
+        root.addArrangedSubview(intro)
+
+        let opts = NSStackView(); opts.orientation = .horizontal; opts.spacing = 16
+        opts.addArrangedSubview(check("버프 타이머 켜기", cfg.enabled, #selector(togEnabled(_:))))
+        opts.addArrangedSubview(check("메이플스토리 월드가 앞에 있을 때만", cfg.gameOnly, #selector(togGame(_:))))
+        opts.addArrangedSubview(check("파티 타이머·파티원 버프 같이 보기", cfg.partyView, #selector(togParty(_:))))
+        root.addArrangedSubview(opts)
+
+        let op = NSStackView(); op.orientation = .horizontal; op.spacing = 8
+        op.addArrangedSubview(NSTextField(labelWithString: "작은 창 투명도"))
+        let sl = NSSlider(value: Double(cfg.opacity), minValue: 30, maxValue: 100, target: self, action: #selector(opacity(_:)))
+        sl.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        op.addArrangedSubview(sl)
+        root.addArrangedSubview(op)
+
+        // 머리줄
+        let head = row([lbl("버프 이름", 170), lbl("지속(초)", 62), lbl("미리(초)", 62), lbl("쿨(초)", 62), lbl("키", 110), lbl("공유", 44), lbl("소리끔", 54), lbl("", 30)])
+        root.addArrangedSubview(head)
+
+        list.orientation = .vertical; list.alignment = .leading; list.spacing = 4
+        let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(list); list.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([list.leadingAnchor.constraint(equalTo: doc.leadingAnchor), list.topAnchor.constraint(equalTo: doc.topAnchor),
+                                     list.trailingAnchor.constraint(equalTo: doc.trailingAnchor), list.bottomAnchor.constraint(equalTo: doc.bottomAnchor)])
+        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.documentView = doc; scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+        root.addArrangedSubview(scroll)
+        scroll.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32).isActive = true
+        scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+
+        // 아래: 목록에서 추가 · 직접 추가
+        let add = NSPopUpButton(frame: .zero, pullsDown: true)
+        add.addItem(withTitle: "＋ 목록에서 추가")
+        var lastGroup = ""
+        for (idx, e) in Catalog.all.enumerated() {
+            if e.group != lastGroup {
+                if !lastGroup.isEmpty { add.menu?.addItem(.separator()) }
+                let h = NSMenuItem(title: e.group, action: nil, keyEquivalent: ""); h.isEnabled = false
+                add.menu?.addItem(h); lastGroup = e.group
+            }
+            let t = "   \(e.name) (\(e.seconds > 0 ? "\(e.seconds)초" : "")\(e.cooldown > 0 ? " · 쿨 \(e.cooldown)초" : ""))"
+            let it = NSMenuItem(title: t, action: #selector(addFromCatalog(_:)), keyEquivalent: "")
+            it.target = self; it.tag = idx
+            add.menu?.addItem(it)
+        }
+        let manual = NSButton(title: "직접 추가", target: self, action: #selector(addManual))
+        let link = NSButton(title: "사이트와 연결", target: self, action: #selector(openSite))
+        let bottom = row([add, manual, link, statusLabel])
+        statusLabel.textColor = .secondaryLabelColor
+        root.addArrangedSubview(bottom)
+        rebuild()
+    }
+
+    private func lbl(_ s: String, _ w: CGFloat) -> NSTextField {
+        let t = NSTextField(labelWithString: s); t.font = .systemFont(ofSize: 11, weight: .semibold); t.textColor = .secondaryLabelColor
+        t.widthAnchor.constraint(equalToConstant: w).isActive = true
+        return t
+    }
+    private func row(_ views: [NSView]) -> NSStackView {
+        let r = NSStackView(views: views); r.orientation = .horizontal; r.spacing = 6; r.alignment = .centerY
+        return r
+    }
+    private func field(_ s: String, _ w: CGFloat, tag: Int, sel: Selector) -> NSTextField {
+        let f = NSTextField(string: s); f.tag = tag; f.target = self; f.action = sel
+        f.cell?.sendsActionOnEndEditing = true
+        f.widthAnchor.constraint(equalToConstant: w).isActive = true
+        return f
+    }
+
+    func rebuild() {
+        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        keyButtons = []
+        if cfg.buffs.isEmpty {
+            let t = NSTextField(labelWithString: "아직 버프가 없어요. 아래 ‘목록에서 추가’로 내 직업 버프를 넣어 보세요.")
+            t.textColor = .secondaryLabelColor
+            list.addArrangedSubview(t)
+        }
+        for (i, b) in cfg.buffs.enumerated() {
+            let name = field(b.name, 170, tag: i, sel: #selector(editName(_:)))
+            let sec = field("\(b.seconds)", 62, tag: i, sel: #selector(editSec(_:)))
+            let warn = field("\(b.warn)", 62, tag: i, sel: #selector(editWarn(_:)))
+            let cool = field("\(b.cooldown)", 62, tag: i, sel: #selector(editCool(_:)))
+            let key = NSButton(title: KeyNames.pretty(b.key), target: self, action: #selector(captureKey(_:)))
+            key.tag = i; key.widthAnchor.constraint(equalToConstant: 110).isActive = true
+            keyButtons.append(key)
+            let share = NSButton(checkboxWithTitle: "", target: self, action: #selector(togShare(_:))); share.tag = i; share.state = b.share ? .on : .off
+            share.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            let mute = NSButton(checkboxWithTitle: "", target: self, action: #selector(togMute(_:))); mute.tag = i; mute.state = b.mute ? .on : .off
+            mute.widthAnchor.constraint(equalToConstant: 54).isActive = true
+            let del = NSButton(title: "✕", target: self, action: #selector(remove(_:))); del.tag = i; del.bezelStyle = .inline
+            list.addArrangedSubview(row([name, sec, warn, cool, key, share, mute, del]))
+        }
+    }
+
+    private func num(_ f: NSTextField, _ lo: Int, _ hi: Int) -> Int { max(lo, min(hi, Int(f.stringValue.trimmingCharacters(in: .whitespaces)) ?? 0)) }
+
+    // MARK: 동작
+    @objc func togEnabled(_ b: NSButton) { cfg.enabled = b.state == .on; changed() }
+    @objc func togGame(_ b: NSButton) { cfg.gameOnly = b.state == .on; changed() }
+    @objc func togParty(_ b: NSButton) { cfg.partyView = b.state == .on; changed() }
+    @objc func opacity(_ s: NSSlider) { cfg.opacity = Int(s.doubleValue); changed() }
+    @objc func editName(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].name = f.stringValue.replacingOccurrences(of: "\t", with: " "); changed() }
+    @objc func editSec(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].seconds = num(f, 0, 7200); f.stringValue = "\(cfg.buffs[f.tag].seconds)"; changed() }
+    @objc func editWarn(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].warn = num(f, 0, 600); f.stringValue = "\(cfg.buffs[f.tag].warn)"; changed() }
+    @objc func editCool(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].cooldown = num(f, 0, 7200); f.stringValue = "\(cfg.buffs[f.tag].cooldown)"; changed() }
+    @objc func togShare(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].share = b.state == .on; changed() }
+    @objc func togMute(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].mute = b.state == .on; changed() }
+    @objc func remove(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs.remove(at: b.tag); changed(); rebuild() }
+
+    @objc func addFromCatalog(_ it: NSMenuItem) {
+        let all = Catalog.all
+        guard it.tag >= 0, it.tag < all.count else { return }
+        let e = all[it.tag]
+        cfg.buffs.append(Buff(name: e.name, seconds: e.seconds, key: "", warn: e.seconds >= 60 ? 10 : 5, share: true, icon: e.id, cooldown: e.cooldown, mute: false))
+        changed(); rebuild()
+        statusLabel.stringValue = "‘\(e.name)’ 추가 — ‘키 정하기’를 눌러 게임에서 쓰는 키를 정해 주세요"
+    }
+    @objc func addManual() {
+        cfg.buffs.append(Buff(name: "새 버프", seconds: 200, key: "", warn: 10, share: true, icon: 0, cooldown: 0, mute: false))
+        changed(); rebuild()
+    }
+    @objc func openSite() {
+        if let u = URL(string: SITE) { NSWorkspace.shared.open(u) }
+        statusLabel.stringValue = "사이트의 파티 타이머 화면에서 ‘단축키 프로그램 켜기’를 누르면 연결돼요"
+    }
+
+    // 키 정하기: 다음에 누르는 키 (Esc = 취소, Delete = 지우기)
+    @objc func captureKey(_ b: NSButton) {
+        stopCapture()
+        captureIndex = b.tag
+        b.title = "키를 누르세요…"
+        onCapture?(true)
+        captureMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in
+            guard let self = self, self.captureIndex >= 0 else { return e }
+            if e.type == .keyDown && e.keyCode == 53 { self.stopCapture(); self.rebuild(); return nil }          // Esc
+            if e.type == .keyDown && e.keyCode == 51 { self.setKey(""); return nil }                            // Backspace = 지우기
+            guard let n = KeyNames.name(of: e) else { return e.type == .keyDown ? nil : e }
+            if ["F7", "F8", "F9"].contains(n) { self.statusLabel.stringValue = "F7·F8·F9은 파티 타이머 단축키라 버프 키로 못 써요"; return nil }
+            self.setKey(n)
+            return nil
+        }
+    }
+    private func setKey(_ n: String) {
+        if captureIndex >= 0 && captureIndex < cfg.buffs.count { cfg.buffs[captureIndex].key = n; changed() }
+        stopCapture(); rebuild()
+    }
+    private func stopCapture() {
+        if let m = captureMonitor { NSEvent.removeMonitor(m) }
+        captureMonitor = nil; captureIndex = -1
+        onCapture?(false)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window?.makeFirstResponder(nil)   // 고치던 칸 저장
+        stopCapture()
+        onClose?()
+    }
+}
+
+final class FlippedView: NSView { override var isFlipped: Bool { true } }

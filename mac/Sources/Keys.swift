@@ -1,0 +1,155 @@
+// 버프 키 감지 — 정한 키가 눌렸는지 ‘보기만’ 한다.
+// NSEvent 전역 감시(손쉬운 사용 권한 필요)는 키를 막거나 바꾸지 못하고, 입력을 보내지도 않는다. 키 기록을 남기거나 서버로 보내지 않는다.
+import AppKit
+import ApplicationServices
+
+enum KeyNames {
+    /// 키보드 배열과 상관없이 같은 이름 (한글 입력 상태에서도 ㄴ → S)
+    static let byCode: [UInt16: String] = [
+        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R",
+        16: "Y", 17: "T", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9", 26: "7", 27: "-", 28: "8", 29: "0",
+        30: "]", 31: "O", 32: "U", 33: "[", 34: "I", 35: "P", 37: "L", 38: "J", 39: "'", 40: "K", 41: ";", 42: "\\", 43: ",", 44: "/",
+        45: "N", 46: "M", 47: ".", 50: "`",
+        36: "Enter", 48: "Tab", 49: "Space", 51: "Backspace", 53: "Esc", 117: "Delete", 115: "Home", 119: "End", 116: "PageUp", 121: "PageDown",
+        114: "Insert", 123: "Left", 124: "Right", 125: "Down", 126: "Up",
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
+        105: "F13", 107: "F14", 113: "F15",
+        82: "NumPad0", 83: "NumPad1", 84: "NumPad2", 85: "NumPad3", 86: "NumPad4", 87: "NumPad5", 88: "NumPad6", 89: "NumPad7",
+        91: "NumPad8", 92: "NumPad9", 65: "NumPad.", 67: "NumPad*", 69: "NumPad+", 75: "NumPad/", 78: "NumPad-", 76: "NumEnter",
+    ]
+    /// 수식키 혼자 (예: 버프 키를 Shift 로) — flagsChanged 의 keyCode
+    static let modCode: [UInt16: String] = [56: "Shift", 60: "Shift", 59: "Ctrl", 62: "Ctrl", 58: "Option", 61: "Option", 55: "Cmd", 54: "Cmd"]
+
+    static func modFlag(_ name: String) -> NSEvent.ModifierFlags {
+        switch name {
+        case "Shift": return .shift
+        case "Ctrl": return .control
+        case "Option", "Alt": return .option
+        case "Cmd": return .command
+        default: return []
+        }
+    }
+
+    /// "Ctrl+1" → (수식키, 키). 윈도우 설정에서 온 "Alt+" 는 Option 으로 본다
+    static func parse(_ s: String) -> (mods: NSEvent.ModifierFlags, key: String) {
+        var k = s, m: NSEvent.ModifierFlags = []
+        while true {
+            if k.hasPrefix("Ctrl+") { m.insert(.control); k.removeFirst(5) }
+            else if k.hasPrefix("Alt+") { m.insert(.option); k.removeFirst(4) }
+            else if k.hasPrefix("Option+") { m.insert(.option); k.removeFirst(7) }
+            else if k.hasPrefix("Shift+") { m.insert(.shift); k.removeFirst(6) }
+            else if k.hasPrefix("Cmd+") { m.insert(.command); k.removeFirst(4) }
+            else { break }
+        }
+        if k == "Alt" { k = "Option" }
+        return (m, k)
+    }
+
+    /// 눌린 키 이름 (수식키 포함) — 설정 창에서 키 정할 때
+    static func name(of e: NSEvent) -> String? {
+        if e.type == .flagsChanged {
+            guard let n = modCode[e.keyCode], e.modifierFlags.contains(modFlag(n)) else { return nil }
+            return n
+        }
+        guard let base = byCode[e.keyCode] else { return nil }
+        var p = ""
+        let f = e.modifierFlags
+        if f.contains(.control) { p += "Ctrl+" }
+        if f.contains(.option) { p += "Option+" }
+        if f.contains(.shift) { p += "Shift+" }
+        if f.contains(.command) { p += "Cmd+" }
+        return p + base
+    }
+
+    /// 화면에 보일 이름 (맥 기호)
+    static func pretty(_ s: String) -> String {
+        if s.isEmpty { return "키 정하기" }
+        return s.replacingOccurrences(of: "Option", with: "⌥").replacingOccurrences(of: "Alt", with: "⌥")
+            .replacingOccurrences(of: "Ctrl", with: "⌃").replacingOccurrences(of: "Cmd", with: "⌘")
+            .replacingOccurrences(of: "Shift", with: "⇧")
+    }
+}
+
+final class KeyWatcher {
+    var onBuffKey: ((Int) -> Void)?           // 버프 번호
+    var onPartyKey: ((String) -> Void)?       // F7 · F8 · F9 → "reset" · "stop" · "start"
+    var buffs: [Buff] = []
+    var gameOnly = true
+    var paused = false                        // 설정 창에서 키를 정하는 중
+    private var monitors: [Any] = []
+    private var down: Set<UInt16> = []
+    private var chat = false, chatAt = Date.distantPast
+
+    /// 손쉬운 사용 권한 (없으면 맥이 허용 창을 띄움)
+    static func trusted(prompt: Bool) -> Bool {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
+        return AXIsProcessTrustedWithOptions(opts)
+    }
+
+    func start() {
+        stop()
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged], handler: { [weak self] e in self?.handle(e) }) {
+            monitors.append(m)
+        }
+    }
+    func stop() { monitors.forEach { NSEvent.removeMonitor($0) }; monitors = [] }
+
+    /// 지금 앞에 있는 앱이 메이플스토리 월드인지 (이름·번들 ID에 maple / 메이플 / msw, 원격 플레이 Parsec 포함)
+    static func frontIsGame() -> (Bool, String) {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return (false, "") }
+        let name = app.localizedName ?? ""
+        let s = (name + " " + (app.bundleIdentifier ?? "")).lowercased()
+        let ok = s.contains("maple") || s.contains("메이플") || s.contains("msw") || s.contains("parsec")
+        return (ok, name)
+    }
+
+    private func inChat() -> Bool {
+        if chat && Date().timeIntervalSince(chatAt) > 15 { chat = false }
+        return chat
+    }
+
+    private func handle(_ e: NSEvent) {
+        if paused { return }
+        switch e.type {
+        case .keyUp:
+            down.remove(e.keyCode)
+        case .keyDown:
+            if e.isARepeat || down.contains(e.keyCode) { return }   // 꾹 누르고 있으면 한 번만
+            down.insert(e.keyCode)
+            guard let base = KeyNames.byCode[e.keyCode] else { return }
+            // 파티 타이머: F9 전체 시작 · F8 전체 정지 · F7 전체 초기화 (사이트 파티 타이머 화면이 열려 있을 때만 서버가 받음)
+            if base == "F9" { onPartyKey?("start"); return }
+            if base == "F8" { onPartyKey?("stop"); return }
+            if base == "F7" { onPartyKey?("reset"); return }
+            let here = !gameOnly || KeyWatcher.frontIsGame().0
+            if base == "Enter" { if here { chat.toggle(); chatAt = Date() }; return }   // 게임 채팅창 열기/보내기
+            if base == "Esc" { chat = false; return }
+            if !here || inChat() { return }
+            match(key: base, flags: e.modifierFlags)
+        case .flagsChanged:
+            guard let n = KeyNames.modCode[e.keyCode] else { return }
+            let pressed = e.modifierFlags.contains(KeyNames.modFlag(n))
+            if !pressed { down.remove(e.keyCode); return }
+            if down.contains(e.keyCode) { return }
+            down.insert(e.keyCode)
+            let here = !gameOnly || KeyWatcher.frontIsGame().0
+            if !here || inChat() { return }
+            match(key: n, flags: [])
+        default:
+            break
+        }
+    }
+
+    private func match(key: String, flags: NSEvent.ModifierFlags) {
+        for (i, b) in buffs.enumerated() {
+            let (m, k) = KeyNames.parse(b.key)
+            if k != key { continue }
+            // 정한 수식키가 안 눌렸으면 아님 (수식키 없이 정한 키는 수식키 상관없이)
+            if m.contains(.control) && !flags.contains(.control) { continue }
+            if m.contains(.option) && !flags.contains(.option) { continue }
+            if m.contains(.shift) && !flags.contains(.shift) { continue }
+            if m.contains(.command) && !flags.contains(.command) { continue }
+            onBuffKey?(i)
+        }
+    }
+}

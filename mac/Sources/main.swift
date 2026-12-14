@@ -1,0 +1,287 @@
+// 메랜99 단축키 (macOS) — 메뉴 막대 앱
+// - 사이트 파티 타이머 화면에서 ‘단축키 프로그램 켜기’ → maplesquadkeys://start/?t=토큰 으로 이 앱이 열리며 연결
+// - 사이트 파티 타이머 화면이 열려 있으면 F9 전체 시작 · F8 전체 정지 · F7 전체 초기화
+// - 버프 타이머: 정한 버프 키가 눌리면 게임 위 작은 창에 남은 시간 + 끝나기 전 음성 (사이트와 같은 서버 음성)
+// - 파티 공유: 공유 체크한 버프는 사이트 ‘파티 버프’로 파티원에게, 파티원 버프·파티 타이머도 작은 창에 같이
+import AppKit
+import CoreServices
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var status: NSStatusItem!
+    private var cfg = BuffConfig.load()
+    private let keys = KeyWatcher()
+    private let overlay = Overlay()
+    private var settings: SettingsWindow?
+    private var running: [RunningBuff] = []
+    private var party: [RunningBuff] = []
+    private var armed = false, authFail = false, netFail = false
+    private var timerCount = 0
+    private var lastMsg = ""
+    private var polling = false, pollN = 0
+    private var lastShareWarn = Date.distantPast
+
+    // MARK: 시작
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // maplesquadkeys:// 링크로 열림
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleURL(_:reply:)),
+                                                     forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)   // 독 아이콘 없이 메뉴 막대만
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let img = NSImage(named: "AppIcon") ?? NSApp.applicationIconImage {
+            let small = NSImage(size: NSSize(width: 18, height: 18))
+            small.lockFocus(); img.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18)); small.unlockFocus()
+            status.button?.image = small
+        } else { status.button?.title = "99" }
+        let menu = NSMenu(); menu.delegate = self
+        status.menu = menu
+
+        Catalog.refresh()
+        applyCfg()
+        keys.onBuffKey = { [weak self] i in self?.startBuff(i) }
+        keys.onPartyKey = { [weak self] cmd in self?.press(cmd) }
+        overlay.onMoved = { [weak self] o in
+            guard let self = self else { return }
+            self.cfg.x = Double(o.x); self.cfg.y = Double(o.y + self.overlay.frame.height); self.cfg.save()
+        }
+
+        if !KeyWatcher.trusted(prompt: true) {
+            lastMsg = "손쉬운 사용 권한을 켜 주세요 (시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용 → 메랜99 단축키)"
+        }
+        keys.start()
+        Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.poll() }
+        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        // 권한을 나중에 켜면 감시를 다시 걸어야 키가 들어옴
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            if KeyWatcher.trusted(prompt: false) && self.lastMsg.hasPrefix("손쉬운 사용") { self.lastMsg = ""; self.keys.start() }
+        }
+        checkUpdate()
+        if cfg.buffs.isEmpty { openSettings() }
+    }
+
+    @objc func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        guard let s = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+              let c = URLComponents(string: s), let t = c.queryItems?.first(where: { $0.name == "t" })?.value, t.count >= 20 else { return }
+        TokenStore.save(t)
+        authFail = false
+        lastMsg = "사이트와 연결됐어요"
+        poll()
+    }
+
+    // MARK: 메뉴 (열 때마다 새로)
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func info(_ s: String) { let i = NSMenuItem(title: s, action: nil, keyEquivalent: ""); i.isEnabled = false; menu.addItem(i) }
+        info("\(APP_NAME) \(APP_VERSION)")
+        if TokenStore.load() == nil || authFail { info("⚠ 사이트와 연결 안 됨 — 파티 타이머 화면에서 ‘단축키 프로그램 켜기’") }
+        else if netFail { info("⚠ 서버에 잠깐 연결이 안 돼요") }
+        else if armed { info("● 파티 타이머 화면 열림 — F9 시작 · F8 정지 · F7 초기화 (타이머 \(timerCount)개)") }
+        else { info("○ 사이트와 연결됨 · 파티 타이머 화면이 열리면 F7·F8·F9 사용") }
+        if !KeyWatcher.trusted(prompt: false) { info("⚠ 손쉬운 사용 권한이 꺼져 있어서 버프 키를 못 봐요") }
+        let (game, front) = KeyWatcher.frontIsGame()
+        if cfg.gameOnly { info(game ? "게임 감지됨: \(front)" : "앞 화면: \(front.isEmpty ? "-" : front) (게임 아님)") }
+        if !lastMsg.isEmpty { info(lastMsg) }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "버프 타이머 설정…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        let mv = NSMenuItem(title: overlay.view.moveMode ? "작은 창 위치 옮기기 끝" : "작은 창 위치 옮기기", action: #selector(toggleMove), keyEquivalent: "")
+        mv.target = self; menu.addItem(mv)
+        menu.addItem(withTitle: "메랜99 열기", action: #selector(openSite), keyEquivalent: "").target = self
+        if !KeyWatcher.trusted(prompt: false) {
+            menu.addItem(withTitle: "손쉬운 사용 권한 열기…", action: #selector(openAccessibility), keyEquivalent: "").target = self
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "끝내기", action: #selector(quit), keyEquivalent: "q").target = self
+    }
+
+    @objc func openSettings() {
+        if settings == nil {
+            let s = SettingsWindow(cfg: cfg)
+            s.onChange = { [weak self] c in self?.cfg = c; self?.applyCfg() }
+            s.onClose = { [weak self] in self?.settings = nil }
+            s.onCapture = { [weak self] on in self?.keys.paused = on }
+            settings = s
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settings?.showWindow(nil)
+        settings?.window?.makeKeyAndOrderFront(nil)
+    }
+    @objc func toggleMove() { overlay.setMoveMode(!overlay.view.moveMode); updateOverlay() }
+    @objc func openSite() { if let u = URL(string: SITE) { NSWorkspace.shared.open(u) } }
+    @objc func openAccessibility() {
+        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(u) }
+    }
+    @objc func quit() { clearShared(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) } }
+
+    private func applyCfg() {
+        keys.buffs = cfg.enabled ? cfg.buffs : []
+        keys.gameOnly = cfg.gameOnly
+        var names: [String] = []
+        for b in cfg.buffs where !b.name.isEmpty { names.append(b.name); if b.cooldown > 0 { names.append(b.name + " 사용 가능") } }
+        Sound.shared.prefetch(names)
+        updateOverlay()
+    }
+
+    // MARK: 버프
+    private func startBuff(_ i: Int) {
+        guard i >= 0, i < cfg.buffs.count else { return }
+        let b = cfg.buffs[i], now = Date()
+        // 쿨타임이 다 돌기 전엔 다시 눌러도 무시 (게임에서도 안 나감)
+        if let cur = running.first(where: { $0.buff.name == b.name }), cur.hasCool, cur.coolLeft(now) > 0 { return }
+        running.removeAll { $0.buff.name == b.name }   // 다시 누르면 처음부터
+        let r = RunningBuff(buff: b, end: now.addingTimeInterval(Double(b.seconds)), coolEnd: b.cooldown > 0 ? now.addingTimeInterval(Double(b.cooldown)) : nil)
+        r.ended = b.seconds <= 0
+        running.append(r)
+        sortRunning()
+        updateOverlay()
+        if b.share { shareBuff(b) }
+    }
+
+    private func shareBuff(_ b: Buff) {
+        guard let tok = TokenStore.load() else {
+            lastMsg = "버프 공유 안 됨: 사이트 파티 타이머 화면에서 ‘단축키 프로그램 켜기’를 한 번 눌러 주세요"; return
+        }
+        Net.call("POST", "/api/keys/buff", body: ["name": b.name, "seconds": b.seconds, "pre": b.warn, "icon": b.icon, "cool": b.cooldown], token: tok) { [weak self] code, data in
+            self?.lastMsg = code == 200 ? "파티에 공유: \(b.name)" : "버프 공유 안 됨: \(Net.detail(data) ?? "서버 응답 \(code)")"
+        }
+    }
+    private func clearShared() {
+        guard let tok = TokenStore.load() else { return }
+        Net.call("POST", "/api/keys/buff/clear", body: [:], token: tok)
+    }
+
+    private func sortRunning() {
+        let now = Date()
+        func key(_ r: RunningBuff) -> Double { r.left(now) > 0 ? r.left(now) : 100000 + r.coolLeft(now) }
+        running.sort { key($0) < key($1) }
+    }
+
+    private func alert(_ text: String) { Sound.shared.say(text) }
+
+    private func tick() {
+        let now = Date()
+        if running.isEmpty && party.isEmpty && !overlay.view.moveMode { if overlay.isVisible { overlay.orderOut(nil) }; return }
+        var resort = false
+        for r in running {
+            let left = r.left(now), loud = !r.buff.mute
+            if !r.warned && r.buff.warn > 0 && left <= Double(r.buff.warn) && left > 0 { r.warned = true; if loud { alert(r.buff.name) } }
+            if !r.ended && left <= 0 { r.ended = true; resort = true; if loud { alert(r.buff.name) } }
+            if r.hasCool && !r.ready && r.coolLeft(now) <= 0 { r.ready = true; if loud { alert(r.buff.name + " 사용 가능") } }
+        }
+        if resort { sortRunning() }
+        for p in party {
+            let left = p.left(now)
+            if p.kind == 1 {   // 사이트 파티 타이머
+                if !p.warned && p.buff.warn > 0 && left <= Double(p.buff.warn) && left > 0 { p.warned = true; alert(p.buff.name) }
+                if !p.ended && left <= 0 { p.ended = true; p.warned = true; alert(p.buff.name) }
+                continue
+            }
+            if p.kind != 2 { continue }
+            let say = p.say ?? p.buff.name
+            if !p.warned && p.buff.warn > 0 && p.buff.seconds > 0 && left <= Double(p.buff.warn) && left > 0 { p.warned = true; alert(say) }
+            if !p.ended && p.buff.seconds > 0 && left <= 0 { p.ended = true; p.warned = true; alert(say) }
+            if p.hasCool && !p.ready && p.coolLeft(now) <= 0 { p.ready = true; alert(say + " 사용 가능") }
+        }
+        running.removeAll { $0.gone(now) }
+        updateOverlay()
+    }
+
+    private func updateOverlay() {
+        let now = Date()
+        var all = running
+        all += party.filter { $0.kind == 2 && !$0.gone(now) }
+        all += party.filter { $0.kind == 1 }
+        overlay.view.items = all
+        if all.isEmpty && !overlay.view.moveMode { if overlay.isVisible { overlay.orderOut(nil) }; return }
+        overlay.place(count: all.count, cfg: cfg)
+        if !overlay.isVisible { overlay.orderFrontRegardless() }
+        overlay.view.needsDisplay = true
+    }
+
+    // MARK: 서버
+    private func press(_ cmd: String) {
+        guard armed, let tok = TokenStore.load() else { return }   // 사이트 파티 타이머 화면이 열려 있을 때만
+        let what = cmd == "start" ? "전체 시작" : cmd == "stop" ? "전체 정지" : "전체 초기화"
+        Net.call("POST", "/api/keys/press", body: ["cmd": cmd], token: tok) { [weak self] code, data in
+            let n = Net.json(data)["changed"] as? Int ?? 0
+            self?.lastMsg = code == 200 ? "\(what) (타이머 \(n)개)" : "키를 보냈지만 실패했어요: \(Net.detail(data) ?? "서버 응답 \(code)")"
+        }
+    }
+
+    private func poll() {
+        if polling { return }
+        guard let tok = TokenStore.load() else { authFail = true; armed = false; return }
+        polling = true
+        Net.call("GET", "/api/keys/status" + (cfg.partyView ? "?pv=1" : ""), token: tok) { [weak self] code, data in
+            guard let self = self else { return }
+            self.polling = false
+            if code == 200 {
+                let j = Net.json(data)
+                self.authFail = false; self.netFail = false
+                self.armed = j["armed"] as? Bool ?? false
+                self.timerCount = j["count"] as? Int ?? 0
+                self.pollN += 1
+                if self.pollN % 2 == 0 { self.pollParty(tok) }
+            } else if code == 401 { self.authFail = true; self.armed = false }
+            else { self.netFail = true }
+        }
+    }
+
+    /// 사이트 파티 타이머(T 줄) + 다른 파티원이 공유한 버프(B 줄) — 탭으로 나눈 줄
+    private func pollParty(_ tok: String) {
+        if !cfg.partyView { if !party.isEmpty { party = []; updateOverlay() }; return }
+        Net.call("GET", "/api/keys/party", token: tok) { [weak self] code, data in
+            guard let self = self, code == 200, let data = data, let text = String(data: data, encoding: .utf8) else { return }
+            let now = Date()
+            var list: [RunningBuff] = []
+            for raw in text.components(separatedBy: "\n") {
+                let p = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r")).components(separatedBy: "\t")
+                if p.first == "T", p.count >= 6, let l = Double(p[1]), let sec = Int(p[2]), let warn = Int(p[3]) {
+                    let r = RunningBuff(buff: Buff(name: p[5], seconds: sec, key: "", warn: warn, share: false, icon: 0, cooldown: 0, mute: false),
+                                        end: now.addingTimeInterval(l), coolEnd: nil, kind: 1)
+                    r.repeats = p[4] == "1"
+                    list.append(r)
+                } else if p.first == "B", p.count >= 9, let l = Double(p[1]), let cl = Double(p[2]), let sec = Int(p[3]), let cool = Int(p[4]),
+                          let icon = Int(p[5]), let warn = Int(p[6]) {
+                    let nick = p[7], name = p[8]
+                    let r = RunningBuff(buff: Buff(name: name + (nick.isEmpty ? "" : " (\(nick))"), seconds: sec, key: "", warn: warn, share: true, icon: icon, cooldown: cool, mute: false),
+                                        end: now.addingTimeInterval(l), coolEnd: cool > 0 ? now.addingTimeInterval(cl) : nil, kind: 2)
+                    r.say = name
+                    list.append(r)
+                }
+            }
+            // 3초마다 새 목록 → ‘이미 울림’ 표시를 이어 받음 (같은 이름이고 끝 시각이 3초 안쪽이면 같은 것)
+            for n in list {
+                if let o = self.party.first(where: { $0.kind == n.kind && $0.buff.name == n.buff.name && abs($0.end.timeIntervalSince(n.end)) < 3 }) {
+                    n.warned = o.warned; n.ended = o.ended; n.ready = o.ready
+                } else {   // 처음 본 것은 이미 지난 알림을 울리지 않게
+                    let left = n.left(now)
+                    n.warned = left <= Double(n.buff.warn); n.ended = left <= 0; n.ready = n.hasCool && n.coolLeft(now) <= 0
+                }
+            }
+            self.party = list
+            self.updateOverlay()
+        }
+    }
+
+    /// 새 버전 알림: 사이트 /data/keys_mac_version.txt 첫 줄
+    private func checkUpdate() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            guard let url = URL(string: SITE + "/data/keys_mac_version.txt") else { return }
+            URLSession.shared.dataTask(with: url) { data, resp, _ in
+                guard (resp as? HTTPURLResponse)?.statusCode == 200, let d = data, let s = String(data: d, encoding: .utf8)?
+                        .components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return }
+                if s.compare(APP_VERSION, options: .numeric) == .orderedDescending {
+                    DispatchQueue.main.async { self.lastMsg = "새 버전 \(s) 이 나왔어요 — 메랜99 공지사항에서 받아 주세요" }
+                }
+            }.resume()
+        }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

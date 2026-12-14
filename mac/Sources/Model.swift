@@ -1,0 +1,154 @@
+// 메랜99 단축키 (macOS) — 설정·버프 모델, 저장 위치
+// Windows 판(keys/MapleSquadKeys.cs)과 같은 동작을 맥으로 옮긴 것. 서버 API(/api/keys/*)도 같음.
+import Foundation
+import AppKit
+
+let SITE = "https://xn--99-718iy3g.com"          // 메랜99.com
+let APP_NAME = "메랜99 단축키"
+let APP_VERSION = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+
+/// ~/Library/Application Support/MapleSquad
+let SUPPORT_DIR: URL = {
+    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+    let d = base.appendingPathComponent("MapleSquad", isDirectory: true)
+    try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+    return d
+}()
+
+// MARK: - 사이트 연결 토큰 (사이트 ‘단축키 프로그램 켜기’ → maplesquadkeys://start/?t=토큰)
+// 이 맥 사용자만 읽을 수 있게 권한 600 파일로 둔다.
+enum TokenStore {
+    static var file: URL { SUPPORT_DIR.appendingPathComponent("keys.token") }
+    static func load() -> String? {
+        guard let s = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count >= 20 ? t : nil
+    }
+    static func save(_ t: String) {
+        try? t.write(to: file, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+}
+
+// MARK: - 버프
+struct Buff: Codable, Equatable {
+    var name: String = ""
+    var seconds: Int = 200
+    var key: String = "F5"
+    var warn: Int = 10        // 끝나기 몇 초 전에 알릴지 (0 = 끝날 때만)
+    var share: Bool = true    // 파티에 공유 (사이트 파티 타이머 화면의 ‘파티 버프’)
+    var icon: Int = 0         // 스킬 ID (아이콘 = 사이트 /img/bufficons/<id>.png)
+    var cooldown: Int = 0     // 재사용 대기(초, 누른 때부터)
+    var mute: Bool = false    // 소리 끔 (작은 창에만)
+}
+
+struct BuffConfig: Codable {
+    var enabled = true
+    var gameOnly = true       // 메이플스토리 월드가 앞에 있을 때만 버프 키에 반응
+    var partyView = true      // 사이트 파티 타이머·다른 파티원 버프도 작은 창에 같이 보기
+    var opacity = 85          // %
+    var x: Double = -1, y: Double = -1   // 작은 창 위치 (-1 = 화면 오른쪽 위)
+    var buffs: [Buff] = []
+
+    var active: Bool { enabled && !buffs.isEmpty }
+    static var file: URL { SUPPORT_DIR.appendingPathComponent("buffs.json") }
+
+    static func load() -> BuffConfig {
+        guard let d = try? Data(contentsOf: file), let c = try? JSONDecoder().decode(BuffConfig.self, from: d) else { return BuffConfig() }
+        return c
+    }
+    func save() {
+        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
+        if let d = try? enc.encode(self) { try? d.write(to: BuffConfig.file, options: .atomic) }
+    }
+}
+
+/// 작은 창에 보이는 한 줄: 0 = 내 버프, 1 = 사이트 파티 타이머, 2 = 다른 파티원 버프
+final class RunningBuff {
+    var buff: Buff
+    var end: Date
+    var coolEnd: Date?
+    var warned = false, ended = false, ready = false
+    var kind = 0
+    var say: String?          // 다른 파티원 버프 알림에 읽을 이름 (닉 빼고)
+    var repeats = false       // 파티 타이머 반복
+
+    init(buff: Buff, end: Date, coolEnd: Date?, kind: Int = 0) {
+        self.buff = buff; self.end = end; self.coolEnd = coolEnd; self.kind = kind
+    }
+    func left(_ now: Date) -> Double {
+        var l = end.timeIntervalSince(now)
+        if repeats && buff.seconds > 0 { while l <= 0 { l += Double(buff.seconds) } }
+        return l
+    }
+    var hasCool: Bool { coolEnd != nil }
+    func coolLeft(_ now: Date) -> Double { coolEnd.map { $0.timeIntervalSince(now) } ?? 0 }
+    /// 끝나고 5초(쿨타임 있으면 ‘사용 가능’ 5초) 뒤 사라짐
+    func gone(_ now: Date) -> Bool { hasCool ? (coolLeft(now) < -5 && left(now) < -5) : left(now) < -5 }
+}
+
+// MARK: - 버프 목록 (사이트 /data/buffs.txt — 없으면 프로그램에 든 목록)
+enum Catalog {
+    static var cacheFile: URL { SUPPORT_DIR.appendingPathComponent("buffs_catalog.txt") }
+    private(set) static var remote: [CatalogEntry]?
+    static var all: [CatalogEntry] { (remote?.isEmpty == false ? remote : nil) ?? BUFF_CATALOG }
+
+    static func parse(_ text: String) -> [CatalogEntry] {
+        var out: [CatalogEntry] = []
+        for raw in text.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}"))
+            if line.trimmingCharacters(in: .whitespaces).isEmpty || line.hasPrefix("#") { continue }
+            let f = line.components(separatedBy: "\t")
+            guard f.count >= 5, let id = Int(f[1].trimmingCharacters(in: .whitespaces)),
+                  let sec = Int(f[3].trimmingCharacters(in: .whitespaces)), let cool = Int(f[4].trimmingCharacters(in: .whitespaces)) else { continue }
+            let name = f[2].trimmingCharacters(in: .whitespaces)
+            if name.isEmpty || sec < 0 || cool < 0 || (sec == 0 && cool == 0) { continue }
+            out.append(CatalogEntry(group: f[0].trimmingCharacters(in: .whitespaces), id: id, name: name, seconds: sec, cooldown: cool))
+        }
+        return out
+    }
+
+    static func refresh() {
+        if Catalog.remote == nil, let t = try? String(contentsOf: Catalog.cacheFile, encoding: .utf8) { Catalog.remote = Catalog.parse(t) }
+        guard let url = URL(string: SITE + "/data/buffs.txt") else { return }
+        URLSession.shared.dataTask(with: url) { data, resp, _ in
+            guard let data = data, (resp as? HTTPURLResponse)?.statusCode == 200, let text = String(data: data, encoding: .utf8) else { return }
+            let list = Catalog.parse(text)
+            if list.isEmpty { return }
+            DispatchQueue.main.async { Catalog.remote = list }
+            try? text.write(to: Catalog.cacheFile, atomically: true, encoding: .utf8)
+        }.resume()
+    }
+}
+
+// MARK: - 버프 아이콘 (사이트 그림을 받아 둠)
+enum Icons {
+    static var dir: URL {
+        let d = SUPPORT_DIR.appendingPathComponent("icons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    private static var mem: [Int: NSImage] = [:]
+    private static var loading: Set<Int> = []
+
+    /// 있으면 바로, 없으면 받아 오고 다음 그리기 때 보임
+    static func image(_ id: Int) -> NSImage? {
+        if id <= 0 { return nil }
+        if let i = mem[id] { return i }
+        let f = dir.appendingPathComponent("\(id).png")
+        if let i = NSImage(contentsOf: f) { mem[id] = i; return i }
+        if loading.contains(id) { return nil }
+        loading.insert(id)
+        guard let url = URL(string: "\(SITE)/img/bufficons/\(id).png") else { return nil }
+        URLSession.shared.dataTask(with: url) { data, resp, _ in
+            DispatchQueue.main.async {
+                Icons.loading.remove(id)
+                guard let data = data, (resp as? HTTPURLResponse)?.statusCode == 200, data.count > 8, data[1] == 0x50 else { return }
+                try? data.write(to: f)
+                if let i = NSImage(data: data) { Icons.mem[id] = i }
+            }
+        }.resume()
+        return nil
+    }
+}
