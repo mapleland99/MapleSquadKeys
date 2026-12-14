@@ -28,6 +28,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 이미 켜져 있으면(같은 앱이 다른 곳에 또 있어 링크가 그쪽을 연 경우 등) 링크 토큰만 저장하고 끝냄 — 켜져 있는 쪽이 파일을 다시 읽음
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let bid = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: bid).contains(where: { $0.processIdentifier != me }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { NSApp.terminate(nil) }
+            return
+        }
         NSApp.setActivationPolicy(.accessory)   // 독 아이콘 없이 메뉴 막대만
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let img = NSImage(named: "AppIcon") ?? NSApp.applicationIconImage {
