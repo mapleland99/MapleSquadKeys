@@ -1,5 +1,6 @@
 # 메랜99 단축키 맥 버전 빌드 — mac/ 폴더가 바뀌면(또는 Actions 화면에서 ‘Run workflow’) 맥 서버에서 빌드해
 # 결과 dmg 를 Actions 실행 화면 아래 ‘Artifacts’에 올린다. 태그 mac-v* 를 붙이면 Releases 에도 올림.
+# 실행 시험: 빌드한 앱을 러너 맥에서 실제로 켜 보고(링크 연결까지) 화면을 찍어 ‘Meran99Keys-mac-test’ 로 올림.
 name: mac-keys
 on:
   push:
@@ -20,6 +21,30 @@ jobs:
         with:
           name: Meran99Keys-mac
           path: mac/build/*.dmg
+      - name: Smoke test
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          set -x
+          mkdir -p shots
+          hdiutil attach mac/build/*.dmg -mountpoint /tmp/m -nobrowse
+          ls -la /tmp/m
+          cp -R "/tmp/m/메랜99 단축키.app" /tmp/
+          open "/tmp/메랜99 단축키.app"
+          sleep 12
+          pgrep -fl MapleSquadKeys
+          screencapture -x shots/1-start.png || true
+          open "maplesquadkeys://start/?t=smoke-test-token-0123456789abcdef"
+          sleep 6
+          pgrep -fl MapleSquadKeys
+          screencapture -x shots/2-link.png || true
+          ls -la "$HOME/Library/Application Support/MapleSquad/"
+          test -f "$HOME/Library/Application Support/MapleSquad/keys.token"
+          log show --last 2m --predicate 'process == "MapleSquadKeys"' --style compact | tail -40 || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          name: Meran99Keys-mac-test
+          path: shots/
       - name: Release
         if: startsWith(github.ref, 'refs/tags/mac-v')
         uses: softprops/action-gh-release@v2
