@@ -3,6 +3,7 @@
 name: mac-keys
 on:
   push:
+    branches: [main]
     paths: ["mac/**", ".github/workflows/mac-keys.yml"]
     tags: ["mac-v*"]
   workflow_dispatch:
@@ -10,7 +11,7 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build
