@@ -40,6 +40,10 @@ jobs:
           ls -la "$HOME/Library/Application Support/MapleSquad/"
           test -f "$HOME/Library/Application Support/MapleSquad/keys.token"
           log show --last 2m --predicate 'process == "MapleSquadKeys"' --style compact | tail -40 || true
+      - name: Buff key test
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        continue-on-error: true
+        run: bash mac/test/buff_test.sh
       - uses: actions/upload-artifact@v4
         if: ${{ always() && !startsWith(github.ref, 'refs/tags/') }}
         with:
