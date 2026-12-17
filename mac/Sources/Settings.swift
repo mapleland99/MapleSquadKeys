@@ -11,6 +11,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private var captureIndex = -1
     private var keyButtons: [NSButton] = []
     private let statusLabel = NSTextField(labelWithString: "")
+    private let charPop = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let charDel = NSButton(title: "삭제", target: nil, action: nil)
 
     init(cfg: BuffConfig) {
         self.cfg = cfg
@@ -47,6 +49,16 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         intro.textColor = .secondaryLabelColor
         intro.preferredMaxLayoutWidth = 680
         root.addArrangedSubview(intro)
+
+        // 캐릭터 프리셋 (1.0.5): 본캐·부캐마다 버프 목록을 따로 — 고르면 아래 목록이 그 캐릭터 것으로 바뀜 (메뉴 막대에서도 바꿀 수 있음)
+        charPop.target = self; charPop.action = #selector(pickChar(_:))
+        charPop.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
+        charDel.target = self; charDel.action = #selector(delChar)
+        let charLbl = NSTextField(labelWithString: "캐릭터"); charLbl.font = .systemFont(ofSize: 13, weight: .semibold)
+        let charRow = row([charLbl, charPop,
+                           NSButton(title: "＋ 캐릭터 추가", target: self, action: #selector(addChar)),
+                           NSButton(title: "이름 바꾸기", target: self, action: #selector(renameChar)), charDel])
+        root.addArrangedSubview(charRow)
 
         let opts = NSStackView(); opts.orientation = .horizontal; opts.spacing = 16
         opts.addArrangedSubview(check("버프 타이머 켜기", cfg.enabled, #selector(togEnabled(_:))))
@@ -126,7 +138,19 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         return f
     }
 
+    /// 메뉴 막대에서 캐릭터를 바꿨을 때 등: 바깥에서 바뀜 설정으로 다시 그림
+    func reload(_ c: BuffConfig) { stopCapture(); cfg = c; rebuild() }
+
+    private func drawChars() {
+        let l = cfg.charList, i = cfg.charIndex(l.count)
+        charPop.removeAllItems()
+        for (n, c) in l.enumerated() { charPop.addItem(withTitle: "\(c.name)  (버프 \(c.buffs.count))"); charPop.lastItem?.tag = n }
+        charPop.selectItem(at: i)
+        charDel.isEnabled = l.count > 1
+    }
+
     func rebuild() {
+        drawChars()
         list.arrangedSubviews.forEach { $0.removeFromSuperview() }
         keyButtons = []
         if cfg.buffs.isEmpty {
@@ -174,6 +198,49 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         changed(); rebuild()
         statusLabel.stringValue = "‘\(e.name)’ 추가 — ‘키 정하기’를 눌러 게임에서 쓰는 키를 정해 주세요"
     }
+    // MARK: 캐릭터 프리셋
+    private func askName(_ title: String, _ value: String, copyOption: Bool) -> (String, Bool)? {
+        let a = NSAlert(); a.messageText = title
+        a.informativeText = "본캐·부캐 이름 (예: 본캐 비숍, 부캐 보마)"
+        let f = NSTextField(string: value); f.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
+        let copy = NSButton(checkboxWithTitle: "지금 캐릭터의 버프를 복사해서 시작", target: nil, action: nil); copy.state = .off
+        if copyOption {
+            let v = NSStackView(views: [f, copy]); v.orientation = .vertical; v.alignment = .leading; v.spacing = 6
+            v.frame = NSRect(x: 0, y: 0, width: 260, height: 54); a.accessoryView = v
+        } else { a.accessoryView = f }
+        a.addButton(withTitle: "확인"); a.addButton(withTitle: "취소")
+        a.window.initialFirstResponder = f
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        let s = f.stringValue.replacingOccurrences(of: "\t", with: " ").trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? nil : (String(s.prefix(20)), copy.state == .on)
+    }
+    @objc func pickChar(_ p: NSPopUpButton) {
+        window?.makeFirstResponder(nil); stopCapture()
+        cfg.switchChar(p.selectedTag()); changed(); rebuild()
+        statusLabel.stringValue = "‘\(cfg.charName)’ 버프로 바꿨어요"
+    }
+    @objc func addChar() {
+        window?.makeFirstResponder(nil); stopCapture()
+        guard let r = askName("캐릭터 추가", "", copyOption: true) else { return }
+        let (name, copy) = r
+        cfg.addChar(name, copyBuffs: copy); changed(); rebuild()
+        statusLabel.stringValue = "‘\(name)’ 추가 — 이 캐릭터의 버프를 넣어 주세요"
+    }
+    @objc func renameChar() {
+        window?.makeFirstResponder(nil)
+        guard let r = askName("캐릭터 이름 바꾸기", cfg.charName, copyOption: false) else { return }
+        let name = r.0
+        cfg.renameChar(name); changed(); rebuild()
+    }
+    @objc func delChar() {
+        guard cfg.charList.count > 1 else { return }
+        let a = NSAlert(); a.messageText = "‘\(cfg.charName)’ 캐릭터를 지울까요?"
+        a.informativeText = "이 캐릭터의 버프 목록(\(cfg.buffs.count)개)도 같이 지워져요."
+        a.addButton(withTitle: "지우기"); a.addButton(withTitle: "취소")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        stopCapture(); cfg.removeChar(); changed(); rebuild()
+    }
+
     @objc func addManual() {
         cfg.buffs.append(Buff(name: "새 버프", seconds: 200, key: "", warn: 10, share: true, icon: 0, cooldown: 0, mute: false))
         changed(); rebuild()
