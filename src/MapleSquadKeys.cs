@@ -30,8 +30,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("메랜99 타이머 단축키")]
 [assembly: System.Reflection.AssemblyProduct("메랜99")]
-[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.1.0")]
 
 static class Program
 {
@@ -256,7 +256,19 @@ class KeyWatcher : IDisposable
     // 채팅 중: 게임에서 Enter로 채팅창을 열면 다음 Enter(보내기)·Esc·창 바뀜까지 버프 키를 무시 (채팅 글자에 버프 타이머가 돌지 않게)
     //   혹시 어긋나도(마우스로 채팅창 닫기 등) 15초 뒤엔 저절로 풀림
     public bool Chat; int chatAt;
-    bool InChat() { if (Chat && unchecked(Environment.TickCount - chatAt) > 15000) Chat = false; return Chat; }
+    bool InChat() { if (Chat && unchecked(Environment.TickCount - chatAt) > 20000) Chat = false; return Chat; }
+    // 1.6.1 (유저 2026-12-17 ‘채팅 치고 나면 버프 키를 두세 번 눌러야 먹음 · 가끔 채팅 중에 버프가 돌아감’):
+    //   한글을 조합하던 중 Enter 를 누르면 첫 Enter 는 조합만 끝내고(게임은 아직 채팅 중) 두 번째 Enter 에 보내지는 일이 있어
+    //   Enter 를 번갈아 세면 한 번씩 밀림 → 채팅 끝났는데 ‘채팅 중’으로 알고 버프 키 무시, 다음 채팅 때는 거꾸로 글자가 버프 키로 잡힘.
+    //   채팅을 닫은 Enter 뒤 2.5초 안에 다른 키 없이 또 Enter 면 같은 보내기로 보고 무시 (맥 1.0.6 과 같음)
+    int closedAt = int.MinValue / 2, keysSinceClose;
+    void EnterKey()
+    {
+        int now = Environment.TickCount;
+        if (Chat) { Chat = false; closedAt = now; keysSinceClose = 0; }
+        else if (unchecked(now - closedAt) < 2500 && keysSinceClose == 0) closedAt = int.MinValue / 2;   // 한글 조합 끝내기 + 보내기 두 번째 Enter
+        else { Chat = true; chatAt = now; }
+    }
 
     public KeyWatcher() { proc = Hook; }
     public bool Active { get { return hook != IntPtr.Zero; } }
@@ -373,9 +385,13 @@ class KeyWatcher : IDisposable
                     {
                         down.Add(vk);
                         bool here = !GameOnly || GameInFront();
-                        if (vk == 0x0D) { if (!injected && here) { Chat = !Chat; chatAt = Environment.TickCount; } }   // Enter: 게임 채팅창 열기/보내기
-                        else if (vk == 0x1B) Chat = false;                                                              // Esc: 채팅창 닫기
-                        else if (!injected && OnKey != null && here && !InChat()) Match(vk);
+                        if (vk == 0x0D) { if (!injected && here) EnterKey(); }   // Enter: 게임 채팅창 열기/보내기
+                        else if (vk == 0x1B) Chat = false;                         // Esc: 채팅창 닫기
+                        else
+                        {
+                            keysSinceClose++;
+                            if (!injected && OnKey != null && here && !InChat()) Match(vk);
+                        }
                     }
                 }
                 else if (msg == 0x101 || msg == 0x105) down.Remove(vk);   // WM_KEYUP / WM_SYSKEYUP
@@ -1285,7 +1301,7 @@ class KeysApp : ApplicationContext
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/data/keys_version.txt");
-                req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.UserAgent = "MapleSquadKeys/1.6.0";
+                req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.UserAgent = "MapleSquadKeys/1.6.1";
                 string txt;
                 using (var res = (HttpWebResponse)req.GetResponse())
                 using (var rd = new StreamReader(res.GetResponseStream(), Encoding.UTF8)) txt = rd.ReadToEnd();
@@ -1538,7 +1554,7 @@ class KeysApp : ApplicationContext
         {
             var req = (HttpWebRequest)WebRequest.Create(Program.SITE + path);
             req.Method = method; req.Timeout = 6000; req.ReadWriteTimeout = 6000;
-            req.UserAgent = "MapleSquadKeys/1.6.0"; req.Headers["X-Keys-Token"] = token ?? "";
+            req.UserAgent = "MapleSquadKeys/1.6.1"; req.Headers["X-Keys-Token"] = token ?? "";
             if (body != null)
             {
                 byte[] b = Encoding.UTF8.GetBytes(body);
@@ -1894,7 +1910,7 @@ static class SiteSound
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/api/tts?t=" + Uri.EscapeDataString(text));
-                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.6.0";
+                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.6.1";
                 using (var res = (HttpWebResponse)req.GetResponse())
                 using (var s = res.GetResponseStream())
                 using (var ms = new MemoryStream()) { s.CopyTo(ms); wav = ms.ToArray(); }
