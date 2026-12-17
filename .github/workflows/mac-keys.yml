@@ -12,7 +12,8 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-latest
+    # 2026-12-17: macos-latest(arm64)가 GitHub 용량 부족으로 15분 대기 후 실패 → 인텔 맥 러너 (build.sh 는 arm64+x86_64 둘 다 만듦)
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Build
