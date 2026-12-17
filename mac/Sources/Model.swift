@@ -43,6 +43,13 @@ struct Buff: Codable, Equatable {
     var mute: Bool = false    // 소리 끔 (작은 창에만)
 }
 
+/// 캐릭터 프리셋 (1.0.5, 유저 2026-12-17): 본캐·부캐마다 버프 목록을 따로. 고른 캐릭터의 목록이 cfg.buffs 에 들어 있고,
+/// 저장할 때 chars[cur].buffs 에도 같이 씀. chars 가 없던 예전 설정 파일 = ‘기본’ 캐릭터 하나 (예전 앱은 chars·cur 를 모르고 buffs 만 읽음)
+struct CharProfile: Codable, Equatable {
+    var name: String
+    var buffs: [Buff]
+}
+
 struct BuffConfig: Codable {
     var enabled = true
     var gameOnly = true       // 메이플스토리 월드가 앞에 있을 때만 버프 키에 반응
@@ -50,8 +57,42 @@ struct BuffConfig: Codable {
     var opacity = 85          // %
     var x: Double = -1, y: Double = -1   // 작은 창 위치 (-1 = 화면 오른쪽 위)
     var buffs: [Buff] = []
+    var chars: [CharProfile]? = nil   // 캐릭터 프리셋 (없으면 ‘기본’ 하나)
+    var cur: Int? = nil               // 고른 캐릭터
 
     var active: Bool { enabled && !buffs.isEmpty }
+
+    /// 캐릭터 목록 (지금 고른 캐릭터의 버프 = buffs 로 맞춘 것)
+    var charList: [CharProfile] {
+        var l = chars ?? []
+        if l.isEmpty { l = [CharProfile(name: "기본", buffs: buffs)] }
+        l[charIndex(l.count)].buffs = buffs
+        return l
+    }
+    func charIndex(_ n: Int) -> Int { max(0, min(n - 1, cur ?? 0)) }
+    var charName: String { let l = charList; return l[charIndex(l.count)].name }
+
+    mutating func switchChar(_ i: Int) {
+        var l = charList
+        guard i >= 0, i < l.count else { return }
+        l[charIndex(l.count)].buffs = buffs
+        chars = l; cur = i; buffs = l[i].buffs
+    }
+    mutating func addChar(_ name: String, copyBuffs: Bool) {
+        var l = charList
+        l.append(CharProfile(name: name, buffs: copyBuffs ? buffs : []))
+        chars = l
+        switchChar(l.count - 1)
+    }
+    mutating func renameChar(_ name: String) {
+        var l = charList; l[charIndex(l.count)].name = name; chars = l
+    }
+    mutating func removeChar() {
+        var l = charList
+        guard l.count > 1 else { return }
+        l.remove(at: charIndex(l.count))
+        chars = l; cur = 0; buffs = l[0].buffs
+    }
     static var file: URL { SUPPORT_DIR.appendingPathComponent("buffs.json") }
 
     static func load() -> BuffConfig {
@@ -60,7 +101,8 @@ struct BuffConfig: Codable {
     }
     func save() {
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
-        if let d = try? enc.encode(self) { try? d.write(to: BuffConfig.file, options: .atomic) }
+        var c = self; let l = charList; c.chars = l; c.cur = charIndex(l.count)
+        if let d = try? enc.encode(c) { try? d.write(to: BuffConfig.file, options: .atomic) }
     }
 }
 
