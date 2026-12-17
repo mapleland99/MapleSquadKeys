@@ -71,7 +71,8 @@ final class Overlay: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
-        level = .statusBar
+        level = .screenSaver   // 전체 화면 게임 위에도 (1.0.3: .statusBar 로는 전체 화면에서 안 보였다는 제보)
+        isFloatingPanel = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         ignoresMouseEvents = true
         isMovableByWindowBackground = true
