@@ -52,6 +52,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.onMoved = { [weak self] o in
             guard let self = self else { return }
             self.cfg.x = Double(o.x); self.cfg.y = Double(o.y + self.overlay.frame.height); self.cfg.save()
+            self.settings?.cfg.x = self.cfg.x; self.settings?.cfg.y = self.cfg.y   // 열려 있는 설정 창 사본도 (1.0.3)
+        }
+        // 전체 화면 게임(다른 Space)으로 넘어가도 작은 창이 따라오게 — Space 가 바뀌면 다시 맨 앞으로 (유저 제보 1.0.3 ‘전체화면이면 창이 안 뜸’)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, self.overlay.isVisible else { return }
+            self.overlay.orderFrontRegardless()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, self.overlay.isVisible else { return }
+            self.overlay.orderFrontRegardless()
         }
 
         if !KeyWatcher.trusted(prompt: true) {
@@ -106,7 +116,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func openSettings() {
         if settings == nil {
             let s = SettingsWindow(cfg: cfg)
-            s.onChange = { [weak self] c in self?.cfg = c; self?.applyCfg() }
+            s.onChange = { [weak self] c in
+                guard let self = self else { return }
+                var n = c; n.x = self.cfg.x; n.y = self.cfg.y          // 위치는 작은 창이 정한 값 그대로
+                if n.x != c.x || n.y != c.y { n.save(); self.settings?.cfg.x = n.x; self.settings?.cfg.y = n.y }
+                self.cfg = n; self.applyCfg()
+            }
             s.onClose = { [weak self] in self?.settings = nil }
             s.onCapture = { [weak self] on in self?.keys.paused = on }
             settings = s
