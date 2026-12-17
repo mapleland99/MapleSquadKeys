@@ -30,8 +30,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("메랜99 타이머 단축키")]
 [assembly: System.Reflection.AssemblyProduct("메랜99")]
-[assembly: System.Reflection.AssemblyVersion("1.5.6.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.5.6.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.0.0")]
 
 static class Program
 {
@@ -155,6 +155,9 @@ class Buff
     public bool Share = true; // 파티에 공유 (사이트 파티 타이머 화면의 ‘파티 버프’에 보임)
     public int Icon;          // 버프 아이콘 = 스킬 ID (BuffCatalog, 0 = 없음)
     public int Cooldown;      // 재사용 대기(초, 누른 때부터). 0 = 없음. 연막탄처럼 지속 시간 + 쿨타임이 있는 스킬
+    public bool Mute;         // 1.5.8: 소리 끔 (작은 창에만 보이고 음성 알림 없음, buffs.txt 8번째 칸 = 1)
+    public int Hold;          // 1.6.0: 다시 눌러도 이만큼(초) 넘게 남았으면 그대로 (홀리심볼 보충 — 못 받은 사람에게 다시 걸어도 시간 유지). 0 = 늘 처음부터. buffs.txt 9번째 칸
+    public Buff Clone() { return (Buff)MemberwiseClone(); }
 }
 
 static class BuffKeys
@@ -395,6 +398,13 @@ class KeyWatcher : IDisposable
     }
 }
 
+// 1.6.0 캐릭터 프리셋 (유저 2026-12-17): 본캐·부캐마다 버프 목록을 따로. 고른 캐릭터의 목록 = BuffConfig.Buffs
+class CharProfile
+{
+    public string Name = "기본";
+    public List<Buff> Buffs = new List<Buff>();
+}
+
 class BuffConfig
 {
     public bool Enabled = true;
@@ -406,6 +416,44 @@ class BuffConfig
     public const int Scale = 90;  // % — 90% 고정 (유저 2026-11-30, 크기 칸 없앰)
     public int X = -1, Y = -1;    // 오버레이 위치 (-1 = 화면 오른쪽 위)
     public List<Buff> Buffs = new List<Buff>();
+    // 캐릭터 프리셋: 파일엔 char=이름(순서대로) · cur=고른 번호 · buff=고른 캐릭터 버프 · cbuff=번호\t버프(다른 캐릭터)
+    //   예전 버전(1.5.x)은 char·cur·cbuff 를 모르고 buff 줄(고른 캐릭터)만 읽음
+    public List<CharProfile> Chars = new List<CharProfile>();
+    public int Cur;
+
+    /// 캐릭터 목록 (없으면 ‘기본’ 하나, 고른 캐릭터의 버프 = Buffs)
+    public List<CharProfile> CharList
+    {
+        get
+        {
+            if (Chars.Count == 0) Chars.Add(new CharProfile { Name = "기본" });
+            Cur = Math.Max(0, Math.Min(Chars.Count - 1, Cur));
+            Chars[Cur].Buffs = Buffs;
+            return Chars;
+        }
+    }
+    public string CharName { get { return CharList[Cur].Name; } }
+    public void SwitchChar(int i)
+    {
+        var l = CharList;
+        if (i < 0 || i >= l.Count) return;
+        Cur = i; Buffs = l[i].Buffs;
+    }
+    public void AddChar(string name, bool copyBuffs)
+    {
+        var l = CharList;
+        var nb = new List<Buff>();
+        if (copyBuffs) foreach (var b in Buffs) nb.Add(b.Clone());
+        l.Add(new CharProfile { Name = name, Buffs = nb });
+        SwitchChar(l.Count - 1);
+    }
+    public void RenameChar(string name) { CharList[Cur].Name = name; }
+    public void RemoveChar()
+    {
+        var l = CharList;
+        if (l.Count <= 1) return;
+        l.RemoveAt(Cur); Cur = 0; Buffs = l[0].Buffs;
+    }
 
     static string FilePath { get { return Path.Combine(Program.Dir, "buffs.txt"); } }
     public bool Active { get { return Enabled && Buffs.Count > 0; } }
@@ -435,9 +483,17 @@ class BuffConfig
                     int x, y;
                     if (p.Length == 2 && int.TryParse(p[0], out x) && int.TryParse(p[1], out y)) { c.X = x; c.Y = y; }
                 }
-                else if (k == "buff")
+                else if (k == "char") c.Chars.Add(new CharProfile { Name = v.Trim() == "" ? "캐릭터" : v.Trim() });
+                else if (k == "cur" && int.TryParse(v, out n)) c.Cur = n;
+                else if (k == "buff" || k == "cbuff")
                 {
                     var p = v.Split('\t');
+                    int owner = -1;
+                    if (k == "cbuff")
+                    {   // cbuff=캐릭터번호\t버프 칸들
+                        if (p.Length < 5 || !int.TryParse(p[0], out owner) || owner < 0) continue;
+                        var q = new string[p.Length - 1]; Array.Copy(p, 1, q, 0, q.Length); p = q;
+                    }
                     if (p.Length < 4) continue;
                     var b = new Buff { Name = p[0] };
                     if (int.TryParse(p[1], out n)) b.Seconds = Math.Max(0, Math.Min(7200, n));
@@ -446,11 +502,23 @@ class BuffConfig
                     b.Share = p.Length < 5 || p[4] != "0";
                     if (p.Length >= 6 && int.TryParse(p[5], out n)) b.Icon = n;
                     if (p.Length >= 7 && int.TryParse(p[6], out n)) b.Cooldown = Math.Max(0, Math.Min(7200, n));
-                    c.Buffs.Add(b);
+                    b.Mute = p.Length >= 8 && p[7] == "1";
+                    if (p.Length >= 9 && int.TryParse(p[8], out n)) b.Hold = Math.Max(0, Math.Min(7200, n));
+                    if (owner < 0) c.Buffs.Add(b);
+                    else
+                    {
+                        while (c.Chars.Count <= owner) c.Chars.Add(new CharProfile { Name = "캐릭터 " + (c.Chars.Count + 1) });
+                        c.Chars[owner].Buffs.Add(b);
+                    }
                 }
             }
         }
         catch { }
+        if (c.Chars.Count > 0)
+        {   // buff 줄 = 고른 캐릭터 것
+            c.Cur = Math.Max(0, Math.Min(c.Chars.Count - 1, c.Cur));
+            c.Chars[c.Cur].Buffs = c.Buffs;
+        }
         return c;
     }
 
@@ -468,11 +536,20 @@ class BuffConfig
             sb.AppendLine("partyview=" + (PartyView ? "1" : "0"));
             sb.AppendLine("opacity=" + Opacity);
             sb.AppendLine("pos=" + X + "," + Y);
-            foreach (var b in Buffs)
-                sb.AppendLine("buff=" + b.Name.Replace("\t", " ") + "\t" + b.Seconds + "\t" + b.Key + "\t" + b.Warn + "\t" + (b.Share ? "1" : "0") + "\t" + b.Icon + "\t" + b.Cooldown);
+            var chars = CharList;
+            foreach (var ch in chars) sb.AppendLine("char=" + ch.Name.Replace("\r", " ").Replace("\n", " "));
+            sb.AppendLine("cur=" + Cur);
+            foreach (var b in Buffs) sb.AppendLine("buff=" + BuffLine(b));
+            for (int i = 0; i < chars.Count; i++)
+                if (i != Cur) foreach (var b in chars[i].Buffs) sb.AppendLine("cbuff=" + i + "\t" + BuffLine(b));
             File.WriteAllText(FilePath, sb.ToString(), new UTF8Encoding(false));
         }
         catch { }
+    }
+
+    static string BuffLine(Buff b)
+    {
+        return b.Name.Replace("\t", " ") + "\t" + b.Seconds + "\t" + b.Key + "\t" + b.Warn + "\t" + (b.Share ? "1" : "0") + "\t" + b.Icon + "\t" + b.Cooldown + "\t" + (b.Mute ? "1" : "0") + "\t" + b.Hold;
     }
 }
 
@@ -483,6 +560,7 @@ class RunningBuff
     public DateTime CoolEnd;      // 쿨타임 끝 (쿨타임 없으면 MinValue)
     public bool Warned, Ended, Ready;
     public int Kind;              // 0 = 내 버프, 1 = 사이트 파티 타이머, 2 = 다른 파티원 버프 (1.5.2: 사이트에서 받아 작은 창에 같이 보여 줌)
+    public string Say;            // 1.5.7: 다른 파티원 버프 알림에 읽을 이름 (닉 빼고 버프 이름만)
     public bool Repeat;           // 파티 타이머 반복 (다음 확인 전 0초가 되면 한 바퀴 더)
     public double Left(DateTime now)
     {
@@ -684,6 +762,9 @@ class BuffSettingsForm : Form
     readonly CheckBox enabled = new CheckBox(), gameOnly = new CheckBox(), partyView = new CheckBox();
     readonly TrackBar opacity = new TrackBar();
     readonly Button moveBtn = new Button();
+    readonly ComboBox charBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };   // 1.6.0 캐릭터 프리셋
+    readonly Button charDel = new Button();
+    bool charLoading;
     public Action<BuffConfig> OnSaved;
     public Action<bool> OnMoveMode;
     public Action OnTest;
@@ -699,13 +780,13 @@ class BuffSettingsForm : Form
         cfg = c;
         Text = "버프 타이머 설정 - 메랜99 단축키";
         Icon = icon; StartPosition = FormStartPosition.CenterScreen; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false;
-        ClientSize = new Size(680, 590); Font = new Font("Malgun Gothic", 9.5f); KeyPreview = true;
+        ClientSize = new Size(760, 590); Font = new Font("Malgun Gothic", 9.5f); KeyPreview = true;   // 1.6.0: ‘다시 눌러도 유지’ 칸 때문에 680 → 760
 
         var help = new Label
         {
-            AutoSize = false, Location = new Point(14, 8), Size = new Size(652, 62), ForeColor = Color.DimGray,
+            AutoSize = false, Location = new Point(14, 8), Size = new Size(732, 62), ForeColor = Color.DimGray,
             Text = "게임에서 버프 키를 누르면 그 버프의 남은 시간이 게임 위 작은 창에 떠요. 다시 누르면 처음부터 셉니다.\n" +
-                   "‘단축키’ 칸을 누르고 게임 버프 키(A, Shift, 1 …)를 그대로 누르세요. ‘보기’로 나만 / 파티원과 같이를 골라요.\n" +
+                   "‘단축키’ 칸을 누르고 게임 버프 키(A, Shift, 1 …)를 그대로 누르세요. ‘보기’로 나만 / 파티원과 같이, ‘소리’ 체크를 빼면 음성 없이 보기만.\n" +
                    "키는 감지만 하고 그대로 게임에 전달돼요(막거나 보내지 않음). F7·F8·F9은 파티 타이머용."
         };
 
@@ -714,23 +795,68 @@ class BuffSettingsForm : Form
         gameOnly.Text = "게임 창이 앞에 있을 때만 반응 (다른 프로그램·게임 채팅 중(Enter)엔 무시)";
         gameOnly.AutoSize = true; gameOnly.Location = new Point(16, 98); gameOnly.Checked = cfg.GameOnly;
 
-        grid.Location = new Point(14, 126); grid.Size = new Size(652, 228);
+        // 1.6.0 캐릭터 프리셋: 본캐·부캐마다 버프 목록을 따로 (트레이 메뉴 ‘캐릭터’에서도 바꿀 수 있음). 바꾸면 바로 저장·적용
+        var charLbl = new Label { Text = "캐릭터", AutoSize = true, Location = new Point(16, 130), Font = new Font("Malgun Gothic", 9.5f, FontStyle.Bold) };
+        charBox.Location = new Point(70, 126); charBox.Size = new Size(190, 26);
+        var charAdd = new Button { Text = "+ 캐릭터 추가", Location = new Point(268, 125), Size = new Size(110, 27) };
+        var charRen = new Button { Text = "이름 바꾸기", Location = new Point(384, 125), Size = new Size(90, 27) };
+        charDel.Text = "삭제"; charDel.Location = new Point(480, 125); charDel.Size = new Size(60, 27);
+        charBox.SelectedIndexChanged += delegate
+        {
+            if (charLoading) return;
+            int i = charBox.SelectedIndex;
+            if (i < 0 || i == cfg.Cur) return;
+            if (!Collect()) { FillChars(); return; }
+            cfg.SwitchChar(i); ReloadGrid(); Apply();
+        };
+        charAdd.Click += delegate
+        {
+            if (!Collect()) return;
+            bool copy;
+            string name = AskName("캐릭터 추가", "", true, out copy);
+            if (name == null) return;
+            cfg.AddChar(name, copy); ReloadGrid(); Apply();
+        };
+        charRen.Click += delegate
+        {
+            bool copy;
+            string name = AskName("캐릭터 이름 바꾸기", cfg.CharName, false, out copy);
+            if (name == null) return;
+            cfg.RenameChar(name); FillChars(); if (Collect()) Apply();
+        };
+        charDel.Click += delegate
+        {
+            if (cfg.CharList.Count <= 1) return;
+            if (MessageBox.Show(this, "‘" + cfg.CharName + "’ 캐릭터를 지울까요?\n이 캐릭터의 버프 목록(" + grid.Rows.Count + "개)도 같이 지워져요.", Program.NAME,
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            EndCapture(false);
+            cfg.RemoveChar(); ReloadGrid();   // 지울 캐릭터의 표는 검사하지 않음
+            cfg.Enabled = enabled.Checked; cfg.GameOnly = gameOnly.Checked; cfg.PartyView = partyView.Checked; cfg.Opacity = opacity.Value;
+            if (OnSaved != null) OnSaved(cfg);
+        };
+
+        grid.Location = new Point(14, 158); grid.Size = new Size(732, 196);
         grid.AllowUserToAddRows = false; grid.AllowUserToResizeRows = false; grid.RowHeadersVisible = false;
         grid.SelectionMode = DataGridViewSelectionMode.CellSelect; grid.MultiSelect = false;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill; grid.BackgroundColor = SystemColors.Window;
         grid.RowTemplate.Height = 30;
         grid.Columns.Add(new DataGridViewImageColumn { Name = "icon", HeaderText = "", FillWeight = 7, ImageLayout = DataGridViewImageCellLayout.Zoom, DefaultCellStyle = { NullValue = null } });
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "iconid", Visible = false });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "name", HeaderText = "버프 이름", FillWeight = 26, MaxInputLength = 30 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "name", HeaderText = "버프 이름", FillWeight = 22, MaxInputLength = 30 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "sec", HeaderText = "지속(초)", FillWeight = 12 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "cool", HeaderText = "쿨타임(초)", FillWeight = 13 });
         grid.Columns.Add(new DataGridViewButtonColumn { Name = "key", HeaderText = "단축키 (눌러서 정하기)", FillWeight = 24, FlatStyle = FlatStyle.Flat });
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "keyraw", Visible = false });
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "warn", HeaderText = "미리 알림", FillWeight = 11 });
+        // 1.6.0 (유저 2026-12-17 ‘홀리심볼 못 받은 사람한테 다시 주면 시간이 초기화됨’): 다시 눌러도 이만큼 넘게 남았으면 시간 그대로 (0 = 늘 처음부터)
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "hold", HeaderText = "다시 눌러도 유지(초)", FillWeight = 15,
+            ToolTipText = "버프가 이 시간보다 많이 남았을 때 다시 누르면 시간을 그대로 둬요 (예: 홀리심볼 보충). 0 = 다시 누르면 늘 처음부터" });
         // 버프마다 나만 볼지 / 파티원과 같이 볼지 (같이 보기 = 사이트 파티 타이머 ‘파티 버프’에도 뜸)
         var shareCol = new DataGridViewComboBoxColumn { Name = "share", HeaderText = "보기", FillWeight = 17, FlatStyle = FlatStyle.Flat };
         shareCol.Items.AddRange(SHARE_ME, SHARE_PARTY);
         grid.Columns.Add(shareCol);
+        // 1.5.8 (유저 2026-12-07 ‘특정 버프는 소리 끄고 보기만’): 체크 해제 = 작은 창에만 보이고 음성 알림 없음
+        grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "sound", HeaderText = "소리", FillWeight = 8 });
         grid.DataError += delegate(object s, DataGridViewDataErrorEventArgs e) { e.ThrowException = false; };
         grid.CellContentClick += delegate(object s, DataGridViewCellEventArgs e)
         {
@@ -752,7 +878,7 @@ class BuffSettingsForm : Form
                 if (last != null) { grid.CurrentCell = last.Cells["name"]; StartCapture(last); }   // 바로 키 정하기
             }
         };
-        var link = new Button { Text = "사이트와 연결 (파티 공유용)", Location = new Point(466, 360), Size = new Size(200, 28) };
+        var link = new Button { Text = "사이트와 연결 (파티 공유용)", Location = new Point(546, 360), Size = new Size(200, 28) };
         add.Click += delegate
         {
             var r = AddRow(new Buff { Name = "새 버프", Seconds = 200, Key = "", Warn = 10, Share = true });
@@ -761,7 +887,7 @@ class BuffSettingsForm : Form
         del.Click += delegate { if (grid.CurrentCell != null) grid.Rows.RemoveAt(grid.CurrentCell.RowIndex); };
         link.Click += delegate { if (OnLink != null) OnLink(); };
 
-        var look = new GroupBox { Text = "작은 창(오버레이)", Location = new Point(14, 398), Size = new Size(652, 112) };
+        var look = new GroupBox { Text = "작은 창(오버레이)", Location = new Point(14, 398), Size = new Size(732, 112) };
         var lo = new Label { Text = "투명도", AutoSize = true, Location = new Point(12, 30) };
         opacity.Minimum = 30; opacity.Maximum = 100; opacity.TickFrequency = 10; opacity.Value = cfg.Opacity;
         opacity.Location = new Point(60, 22); opacity.Size = new Size(150, 40);
@@ -782,12 +908,56 @@ class BuffSettingsForm : Form
 
         partyView.Text = "사이트 파티 타이머 · 다른 파티원 버프도 작은 창에 같이 보기 (사이트와 연결 필요)";
         partyView.AutoSize = true; partyView.Location = new Point(16, 518); partyView.Checked = cfg.PartyView;
-        var save = new Button { Text = "저장", Location = new Point(476, 550), Size = new Size(90, 30) };
-        var close = new Button { Text = "닫기", Location = new Point(576, 550), Size = new Size(90, 30) };
+        var save = new Button { Text = "저장", Location = new Point(556, 550), Size = new Size(90, 30) };
+        var close = new Button { Text = "닫기", Location = new Point(656, 550), Size = new Size(90, 30) };
         save.Click += delegate { if (Collect()) { if (OnSaved != null) OnSaved(cfg); MessageBox.Show(this, "저장했어요.", Program.NAME); } };
         close.Click += delegate { Close(); };
 
-        Controls.AddRange(new Control[] { help, enabled, gameOnly, grid, pick, add, del, link, look, partyView, save, close });
+        Controls.AddRange(new Control[] { help, enabled, gameOnly, charLbl, charBox, charAdd, charRen, charDel, grid, pick, add, del, link, look, partyView, save, close });
+        FillChars();
+    }
+
+    // ---- 1.6.0 캐릭터 프리셋 ----
+    void FillChars()
+    {
+        charLoading = true;
+        charBox.Items.Clear();
+        var l = cfg.CharList;
+        for (int i = 0; i < l.Count; i++) charBox.Items.Add(l[i].Name + "  (버프 " + (i == cfg.Cur ? grid.Rows.Count : l[i].Buffs.Count) + ")");
+        charBox.SelectedIndex = cfg.Cur;
+        charDel.Enabled = l.Count > 1;
+        charLoading = false;
+    }
+    void ReloadGrid()
+    {
+        EndCapture(false);
+        grid.Rows.Clear();
+        foreach (var b in cfg.Buffs) AddRow(b);
+        FillChars();
+    }
+    void Apply() { if (OnSaved != null) OnSaved(cfg); }
+    /// 트레이 메뉴에서 캐릭터를 골랐을 때 (설정 창이 열려 있으면 이 창을 거쳐 바꿈 — 고치던 표를 먼저 반영)
+    public void SwitchFromTray(int i) { if (i >= 0 && i < charBox.Items.Count) charBox.SelectedIndex = i; }
+
+    string AskName(string title, string value, bool copyOption, out bool copy)
+    {
+        copy = false;
+        using (var f = new Form { Text = title + " - " + Program.NAME, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+                                  StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(340, copyOption ? 140 : 112), Font = Font, Icon = Icon, ShowInTaskbar = false })
+        {
+            var lb = new Label { Text = "본캐·부캐 이름 (예: 본캐 비숍, 부캐 보마)", AutoSize = true, Location = new Point(12, 12) };
+            var tb = new TextBox { Text = value, Location = new Point(14, 36), Size = new Size(310, 26), MaxLength = 20 };
+            var cb = new CheckBox { Text = "지금 캐릭터의 버프를 복사해서 시작", AutoSize = true, Location = new Point(14, 70), Visible = copyOption };
+            var ok = new Button { Text = "확인", DialogResult = DialogResult.OK, Location = new Point(154, f.ClientSize.Height - 38), Size = new Size(80, 28) };
+            var no = new Button { Text = "취소", DialogResult = DialogResult.Cancel, Location = new Point(244, f.ClientSize.Height - 38), Size = new Size(80, 28) };
+            f.Controls.AddRange(new Control[] { lb, tb, cb, ok, no });
+            f.AcceptButton = ok; f.CancelButton = no;
+            if (f.ShowDialog(this) != DialogResult.OK) return null;
+            string s = tb.Text.Replace("\t", " ").Trim();
+            if (s == "") return null;
+            copy = cb.Checked;
+            return s;
+        }
     }
 
     DataGridViewRow AddRow(Buff b)
@@ -801,7 +971,9 @@ class BuffSettingsForm : Form
         r.Cells["cool"].Value = b.Cooldown.ToString();
         SetKey(r, b.Key);
         r.Cells["warn"].Value = b.Warn.ToString();
+        r.Cells["hold"].Value = b.Hold.ToString();
         r.Cells["share"].Value = b.Share ? SHARE_PARTY : SHARE_ME;
+        r.Cells["sound"].Value = !b.Mute;
         return r;
     }
 
@@ -898,11 +1070,14 @@ class BuffSettingsForm : Form
             if (!int.TryParse(((r.Cells["cool"].Value as string) ?? "0").Trim(), out cool) || cool < 0 || cool > 7200) { Warn(r, name + ": 쿨타임은 0~7200초로 적어 주세요 (없으면 0)."); return false; }
             if (sec == 0 && cool == 0) { Warn(r, name + ": 지속 시간이나 쿨타임 중 하나는 적어 주세요."); return false; }
             if (!int.TryParse(((r.Cells["warn"].Value as string) ?? "0").Trim(), out warn) || warn < 0 || (sec > 0 && warn >= sec)) { Warn(r, name + ": 미리 알림은 0초 이상, 지속 시간보다 짧게 적어 주세요."); return false; }
+            int hold;
+            if (!int.TryParse(((r.Cells["hold"].Value as string) ?? "0").Trim(), out hold) || hold < 0 || hold > 7200) { Warn(r, name + ": ‘다시 눌러도 유지’는 0~7200초로 적어 주세요 (안 쓰면 0)."); return false; }
             bool c, a, sh; int vk;
             if (!BuffKeys.Parse(key, out c, out a, out sh, out vk)) { Warn(r, name + ": ‘단축키’ 칸을 누르고 버프 키를 눌러 정해 주세요."); return false; }
             bool share = (r.Cells["share"].Value as string) == SHARE_PARTY;
             int icon; int.TryParse((r.Cells["iconid"].Value as string) ?? "0", out icon);
-            list.Add(new Buff { Name = name, Seconds = sec, Cooldown = cool, Key = key, Warn = sec > 0 ? warn : 0, Share = share, Icon = icon });
+            bool mute = !(r.Cells["sound"].Value is bool && (bool)r.Cells["sound"].Value);
+            list.Add(new Buff { Name = name, Seconds = sec, Cooldown = cool, Key = key, Warn = sec > 0 ? warn : 0, Share = share, Icon = icon, Mute = mute, Hold = sec > 0 ? hold : 0 });
         }
         cfg.Buffs = list; cfg.Enabled = enabled.Checked; cfg.GameOnly = gameOnly.Checked; cfg.PartyView = partyView.Checked;
         cfg.Opacity = opacity.Value;
@@ -1037,6 +1212,24 @@ class KeysApp : ApplicationContext
         stateItem.Enabled = false; menu.Items.Add(stateItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("상태 창 열기", null, delegate { form.ShowFront(); });
+        // 1.6.0 캐릭터 프리셋: 트레이에서 본캐·부캐 버프 목록 바꾸기 (메뉴를 열 때마다 새로 그림)
+        var charMenu = new ToolStripMenuItem("캐릭터");
+        menu.Items.Add(charMenu);
+        menu.Opening += delegate
+        {
+            var l = buffCfg.CharList;
+            charMenu.Text = "캐릭터: " + l[buffCfg.Cur].Name;
+            charMenu.DropDownItems.Clear();
+            for (int i = 0; i < l.Count; i++)
+            {
+                int idx = i;
+                var it = new ToolStripMenuItem(l[i].Name + "  (버프 " + l[i].Buffs.Count + ")") { Checked = i == buffCfg.Cur };
+                it.Click += delegate { PickChar(idx); };
+                charMenu.DropDownItems.Add(it);
+            }
+            charMenu.DropDownItems.Add(new ToolStripSeparator());
+            charMenu.DropDownItems.Add("캐릭터 추가·이름 바꾸기…", null, delegate { OpenSettings(); });
+        };
         menu.Items.Add("버프 타이머 설정", null, delegate { OpenSettings(); });
         menu.Items.Add("버프 타이머 모두 지우기", null, delegate { running.Clear(); UpdateOverlay(); ClearShared(); });
         menu.Items.Add("메랜99 열기", null, delegate { try { System.Diagnostics.Process.Start(Program.SITE); } catch { } });
@@ -1061,6 +1254,11 @@ class KeysApp : ApplicationContext
         var t0 = new Thread(WaitShow); t0.IsBackground = true; t0.Start();
 
         var t = new Thread(PollLoop); t.IsBackground = true; t.Start();
+        var tu = new Thread(UpdateLoop); tu.IsBackground = true; tu.Start();
+        tray.BalloonTipClicked += delegate { if (balloonIsUpdate) OpenUpdate(); };
+        tray.BalloonTipClosed += delegate { balloonIsUpdate = false; };
+        menu.Items.Insert(menu.Items.Count - 1, updateItem);
+        updateItem.Visible = false; updateItem.Click += delegate { OpenUpdate(); };
         tick.Interval = 300; tick.Tick += delegate { Refresh(); }; tick.Start();
         buffTick.Interval = 200; buffTick.Tick += delegate { BuffTick(); }; buffTick.Start();
         Refresh();
@@ -1070,6 +1268,51 @@ class KeysApp : ApplicationContext
         try { tray.ShowBalloonTip(3000, Program.NAME, hello, ToolTipIcon.Info); } catch { }
         // 시작 메뉴에서 직접 켰는데 버프 설정이 하나도 없으면 설정 창부터
         if (!Program.FromSite && buffCfg.Buffs.Count == 0) OpenSettings();
+    }
+
+    // ---- 새 버전 알림 (1.5.8, 유저 2026-12-07) ----
+    // 사이트 /data/keys_version.txt (첫 줄 = 최신 버전, 스토어 심사 통과 뒤 사이트에서 올림)를 켤 때 30초 뒤 + 6시간마다 확인.
+    // 지금보다 높으면 트레이 풍선(버전마다 한 번) + 메뉴 ‘새 버전 받기’ → 스토어 페이지(패키지판) / 사이트 단축키 탭(그 밖)
+    readonly ToolStripMenuItem updateItem = new ToolStripMenuItem("⬆ 새 버전 받기");
+    volatile bool balloonIsUpdate;
+    string notifiedVer = "";
+
+    void UpdateLoop()
+    {
+        Thread.Sleep(30000);
+        while (!exiting)
+        {
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/data/keys_version.txt");
+                req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.UserAgent = "MapleSquadKeys/1.6.0";
+                string txt;
+                using (var res = (HttpWebResponse)req.GetResponse())
+                using (var rd = new StreamReader(res.GetResponseStream(), Encoding.UTF8)) txt = rd.ReadToEnd();
+                string ver = (txt ?? "").Trim().Split('\n')[0].Trim();
+                Version latest, mine = typeof(KeysApp).Assembly.GetName().Version;
+                if (Version.TryParse(ver, out latest) && latest > mine && ver != notifiedVer)
+                {
+                    notifiedVer = ver;
+                    ui.Post(delegate
+                    {
+                        updateItem.Text = "⬆ 새 버전 받기 (" + ver + ")"; updateItem.Visible = true;
+                        balloonIsUpdate = true;
+                        try { tray.ShowBalloonTip(10000, Program.NAME, "새 버전 " + ver + "이(가) 나왔어요. 여기를 눌러 업데이트하세요.", ToolTipIcon.Info); } catch { }
+                    }, null);
+                }
+            }
+            catch { }
+            for (int i = 0; i < 6 * 3600 && !exiting; i++) Thread.Sleep(1000);
+        }
+    }
+
+    void OpenUpdate()
+    {
+        balloonIsUpdate = false;
+        string url = Program.IsPackaged() ? "ms-windows-store://pdp/?productid=9NL2Z3RLSKM3" : Program.SITE + "/#notice/keys";
+        try { System.Diagnostics.Process.Start(url); }
+        catch { try { System.Diagnostics.Process.Start("https://apps.microsoft.com/detail/9NL2Z3RLSKM3"); } catch { } }
     }
 
     void WaitShow()
@@ -1124,6 +1367,17 @@ class KeysApp : ApplicationContext
         settings.Show(); settings.Activate();
     }
 
+    // 1.6.0: 트레이에서 캐릭터 고르기 → 그 캐릭터의 버프 키로 바로 바꿈
+    void PickChar(int i)
+    {
+        if (settings != null && !settings.IsDisposed) { settings.SwitchFromTray(i); return; }   // 설정 창이 열려 있으면 그 창이 고치던 표까지 반영해서 바꿈
+        buffCfg.SwitchChar(i); buffCfg.Save(); SiteSound.Prefetch(buffCfg);
+        var c = buffCfg;
+        running.RemoveAll(delegate(RunningBuff r) { return r.Kind == 0 && !c.Buffs.Exists(delegate(Buff b) { return b.Name == r.Buff.Name; }); });
+        RegisterBuffKeys(); UpdateOverlay();
+        lastMsg = "캐릭터: " + buffCfg.CharName;
+    }
+
     void StartBuff(int i)
     {
         if (i < 0 || i >= buffCfg.Buffs.Count) return;
@@ -1132,6 +1386,7 @@ class KeysApp : ApplicationContext
         // 쿨타임이 있는 스킬은 쿨타임이 다 돌기 전엔 다시 눌러도 무시 (게임에서도 안 나감)
         var cur = running.Find(delegate(RunningBuff r) { return r.Buff.Name == b.Name; });
         if (cur != null && cur.HasCool && cur.CoolLeft(now) > 0) return;
+        if (cur != null && b.Hold > 0 && cur.Left(now) > b.Hold) { Log("buff hold " + b.Name); return; }   // 1.6.0: 아직 많이 남았으면 보충으로 보고 시간 그대로 (공유도 안 함)
         running.RemoveAll(delegate(RunningBuff r) { return r.Buff.Name == b.Name; });   // 다시 누르면 처음부터
         running.Add(new RunningBuff { Buff = b, End = now.AddSeconds(b.Seconds), CoolEnd = b.Cooldown > 0 ? now.AddSeconds(b.Cooldown) : DateTime.MinValue,
                                       Ended = b.Seconds <= 0 });
@@ -1199,6 +1454,7 @@ class KeysApp : ApplicationContext
     //   서버 음성만 씀 (Windows 음성 SAPI 는 목소리가 달라서 안 씀) — 버프 이름 음성은 미리 받아 둠(SiteSound.Prefetch)
     void Alert(bool shortBeep, int voiceDelayMs, params string[] parts)
     {
+        Log("alert " + string.Join(" ", parts));
         SiteSound.Play(false, shortBeep, true, 0, parts);   // 알림음 없이 음성만 (유저 2026-11-30)
     }
 
@@ -1210,23 +1466,43 @@ class KeysApp : ApplicationContext
         foreach (var r in running)
         {
             double left = r.Left(now);
+            bool loud = !r.Buff.Mute;   // 1.5.8: 소리 끈 버프는 표시만 (상태는 그대로 넘김)
             if (!r.Warned && r.Buff.Warn > 0 && left <= r.Buff.Warn && left > 0)
             {
                 r.Warned = true;
-                Alert(false, 800, r.Buff.Name);                           // 이름만 (‘N초 전’ 말하지 않음, 유저 2026-11-30) — 사이트 파티 버프 미리 알림과 같음
+                if (loud) Alert(false, 800, r.Buff.Name);                 // 이름만 (‘N초 전’ 말하지 않음, 유저 2026-11-30) — 사이트 파티 버프 미리 알림과 같음
             }
             if (!r.Ended && left <= 0)
             {
                 r.Ended = true; resort = true;
-                Alert(false, 800, r.Buff.Name);                           // 사이트 alarm 과 같음 (이름만)
+                if (loud) Alert(false, 800, r.Buff.Name);                 // 사이트 alarm 과 같음 (이름만)
             }
             if (r.HasCool && !r.Ready && r.CoolLeft(now) <= 0)
             {
                 r.Ready = true;   // 쿨타임 다 돎 → ‘사용 가능’
-                Alert(false, 800, r.Buff.Name + " 사용 가능");             // 사이트 readyAlarm 과 같음
+                if (loud) Alert(false, 800, r.Buff.Name + " 사용 가능");   // 사이트 readyAlarm 과 같음
             }
         }
         if (resort) SortRunning();
+        // 1.5.7: 다른 파티원 버프 알림. 1.5.9: 사이트 화면이 열려 있어도 프로그램이 울림 — 대신 서버(pv=1)가 같은 계정 사이트 화면을 조용히 시킴 (소리는 한쪽만)
+        {
+            foreach (var p in party)
+            {
+                if (p.Kind == 1)
+                {   // 1.5.9: 사이트 파티 타이머도 소리 (유저 2026-12-12 ‘프로그램 타이머 파티원한테 소리 안 들림’ — 사이트 안 켠 파티원은 작은 창에만 보였음)
+                    double tl = p.Left(now);
+                    if (!p.Warned && p.Buff.Warn > 0 && tl <= p.Buff.Warn && tl > 0) { p.Warned = true; Alert(false, 800, p.Buff.Name); }
+                    if (!p.Ended && tl <= 0) { p.Ended = true; p.Warned = true; Alert(false, 800, p.Buff.Name); }
+                    continue;
+                }
+                if (p.Kind != 2) continue;
+                double left = p.Left(now);
+                string say = p.Say ?? p.Buff.Name;   // 이름 뒤 ‘ (닉)’은 읽지 않음 (사이트처럼 버프 이름만)
+                if (!p.Warned && p.Buff.Warn > 0 && p.Buff.Seconds > 0 && left <= p.Buff.Warn && left > 0) { p.Warned = true; Alert(false, 800, say); }
+                if (!p.Ended && p.Buff.Seconds > 0 && left <= 0) { p.Ended = true; p.Warned = true; Alert(false, 800, say); }
+                if (p.HasCool && !p.Ready && p.CoolLeft(now) <= 0) { p.Ready = true; Alert(false, 800, say + " 사용 가능"); }
+            }
+        }
         running.RemoveAll(delegate(RunningBuff r) { return r.Gone(now); });   // 끝나고 5초(쿨타임 있으면 ‘사용 가능’ 5초) 뒤 사라짐
         UpdateOverlay();
     }
@@ -1262,7 +1538,7 @@ class KeysApp : ApplicationContext
         {
             var req = (HttpWebRequest)WebRequest.Create(Program.SITE + path);
             req.Method = method; req.Timeout = 6000; req.ReadWriteTimeout = 6000;
-            req.UserAgent = "MapleSquadKeys/1.5.6"; req.Headers["X-Keys-Token"] = token ?? "";
+            req.UserAgent = "MapleSquadKeys/1.6.0"; req.Headers["X-Keys-Token"] = token ?? "";
             if (body != null)
             {
                 byte[] b = Encoding.UTF8.GetBytes(body);
@@ -1296,7 +1572,8 @@ class KeysApp : ApplicationContext
         {
             string tok = Program.LoadToken();
             if (string.IsNullOrEmpty(tok)) { authFail = true; armed = false; Thread.Sleep(1500); continue; }
-            int code; string res = Call("GET", "/api/keys/status", null, tok, out code);
+            // 1.5.9: pv=1 = 이 프로그램이 파티 타이머·버프 소리를 냄 → 같은 계정 사이트 화면은 조용히 (소리는 한쪽만, 프로그램은 클릭 없이 들림)
+            int code; string res = Call("GET", "/api/keys/status" + (buffCfg.PartyView ? "?pv=1" : ""), null, tok, out code);
             if (code == 200 && res != null)
             {
                 authFail = false; netFail = false;
@@ -1334,13 +1611,30 @@ class KeysApp : ApplicationContext
                     else if (p[0] == "B" && p.Length >= 9 && double.TryParse(p[1], System.Globalization.NumberStyles.Float, ci, out l)
                              && double.TryParse(p[2], System.Globalization.NumberStyles.Float, ci, out cl)
                              && int.TryParse(p[3], out n1) && int.TryParse(p[4], out n2) && int.TryParse(p[5], out n3) && int.TryParse(p[6], out n4))
-                        list.Add(new RunningBuff { Kind = 2, End = now.AddSeconds(l), CoolEnd = n2 > 0 ? now.AddSeconds(cl) : DateTime.MinValue,
+                        list.Add(new RunningBuff { Kind = 2, Say = p[8], End = now.AddSeconds(l), CoolEnd = n2 > 0 ? now.AddSeconds(cl) : DateTime.MinValue,
                                                    Buff = new Buff { Name = p[8] + (p[7] != "" ? " (" + p[7] + ")" : ""), Seconds = n1, Cooldown = n2, Icon = n3, Warn = n4, Share = true } });
                 }
                 catch { }
             }
         }
-        ui.Post(delegate { party = list; UpdateOverlay(); }, null);
+        Log("party view=" + buffCfg.PartyView + " items=" + list.Count + " " + string.Join(" | ", list.ConvertAll(delegate(RunningBuff x) { return x.Kind + ":" + x.Buff.Name + ":" + Math.Round((x.End - DateTime.Now).TotalSeconds) + "s warn" + x.Buff.Warn; }).ToArray()));
+        ui.Post(delegate { CarryPartyFlags(party, list); party = list; UpdateOverlay(); }, null);
+    }
+
+    // 1.5.7: 다른 파티원 버프도 소리로 알림 — 3초마다 새 목록이 오므로 ‘이미 울림’ 표시를 이어 받는다.
+    //   같은 버프(이름+닉)이고 끝 시각이 3초 안쪽이면 같은 것, 아니면 새로 누른 것.
+    //   처음 본 버프는 이미 지난 알림을 울리지 않게 표시해 둔다 (사이트 setBuffs 와 같음)
+    static void CarryPartyFlags(List<RunningBuff> old, List<RunningBuff> now)
+    {
+        DateTime t = DateTime.Now;
+        foreach (var n in now)
+        {
+            if (n.Kind != 2 && n.Kind != 1) continue;   // 1.5.9: 파티 타이머(1)도 같은 방식
+            RunningBuff o = old.Find(delegate(RunningBuff x) { return x.Kind == n.Kind && x.Buff.Name == n.Buff.Name && Math.Abs((x.End - n.End).TotalSeconds) < 3; });
+            if (o != null) { n.Warned = o.Warned; n.Ended = o.Ended; n.Ready = o.Ready; continue; }
+            double left = n.Left(t);
+            n.Warned = left <= n.Buff.Warn; n.Ended = left <= 0; n.Ready = n.HasCool && n.CoolLeft(t) <= 0;
+        }
     }
 
     void Fire(int id)
@@ -1600,7 +1894,7 @@ static class SiteSound
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/api/tts?t=" + Uri.EscapeDataString(text));
-                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.5.6";
+                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.6.0";
                 using (var res = (HttpWebResponse)req.GetResponse())
                 using (var s = res.GetResponseStream())
                 using (var ms = new MemoryStream()) { s.CopyTo(ms); wav = ms.ToArray(); }
