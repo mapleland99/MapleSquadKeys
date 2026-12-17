@@ -41,6 +41,8 @@ struct Buff: Codable, Equatable {
     var icon: Int = 0         // 스킬 ID (아이콘 = 사이트 /img/bufficons/<id>.png)
     var cooldown: Int = 0     // 재사용 대기(초, 누른 때부터)
     var mute: Bool = false    // 소리 끔 (작은 창에만)
+    var hold: Int? = nil      // 1.0.7: 다시 눌러도 이만큼(초) 넘게 남았으면 그대로 (홀리심볼 보충). nil·0 = 늘 처음부터 (옵셔널 = 예전 설정 파일도 읽힘)
+    var holdSec: Int { hold ?? 0 }
 }
 
 /// 캐릭터 프리셋 (1.0.5, 유저 2026-12-17): 본캐·부캐마다 버프 목록을 따로. 고른 캐릭터의 목록이 cfg.buffs 에 들어 있고,
