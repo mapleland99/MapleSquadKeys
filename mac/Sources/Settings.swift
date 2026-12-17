@@ -16,10 +16,10 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
 
     init(cfg: BuffConfig) {
         self.cfg = cfg
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 560),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.title = "\(APP_NAME) — 버프 타이머 설정"
-        w.minSize = NSSize(width: 680, height: 420)
+        w.minSize = NSSize(width: 770, height: 420)
         super.init(window: w)
         w.delegate = self
         build()
@@ -74,7 +74,9 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         root.addArrangedSubview(op)
 
         // 머리줄
-        let head = row([lbl("버프 이름", 170), lbl("지속(초)", 62), lbl("미리(초)", 62), lbl("쿨(초)", 62), lbl("키", 110), lbl("공유", 44), lbl("소리끔", 54), lbl("", 30)])
+        let holdLbl = lbl("유지(초)", 62)
+        holdLbl.toolTip = "다시 눌러도 유지: 버프가 이 시간보다 많이 남았을 때 다시 누르면 시간을 그대로 둬요 (예: 홀리심볼 보충). 0 = 다시 누르면 늘 처음부터"
+        let head = row([lbl("버프 이름", 170), lbl("지속(초)", 62), lbl("미리(초)", 62), lbl("쿨(초)", 62), holdLbl, lbl("키", 110), lbl("공유", 44), lbl("소리끔", 54), lbl("", 30)])
         root.addArrangedSubview(head)
 
         list.orientation = .vertical; list.alignment = .leading; list.spacing = 4
@@ -138,7 +140,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         return f
     }
 
-    /// 메뉴 막대에서 캐릭터를 바꿨을 때 등: 바깥에서 바뀜 설정으로 다시 그림
+    /// 메뉴 막대에서 캐릭터를 바꿨을 때 등: 바깥에서 바뀐 설정으로 다시 그림
     func reload(_ c: BuffConfig) { stopCapture(); cfg = c; rebuild() }
 
     private func drawChars() {
@@ -163,6 +165,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             let sec = field("\(b.seconds)", 62, tag: i, sel: #selector(editSec(_:)))
             let warn = field("\(b.warn)", 62, tag: i, sel: #selector(editWarn(_:)))
             let cool = field("\(b.cooldown)", 62, tag: i, sel: #selector(editCool(_:)))
+            let hold = field("\(b.holdSec)", 62, tag: i, sel: #selector(editHold(_:)))
+            hold.toolTip = "다시 눌러도 이 시간(초)보다 많이 남았으면 시간 그대로 (0 = 늘 처음부터)"
             let key = NSButton(title: KeyNames.pretty(b.key), target: self, action: #selector(captureKey(_:)))
             key.tag = i; key.widthAnchor.constraint(equalToConstant: 110).isActive = true
             keyButtons.append(key)
@@ -171,7 +175,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             let mute = NSButton(checkboxWithTitle: "", target: self, action: #selector(togMute(_:))); mute.tag = i; mute.state = b.mute ? .on : .off
             mute.widthAnchor.constraint(equalToConstant: 54).isActive = true
             let del = NSButton(title: "✕", target: self, action: #selector(remove(_:))); del.tag = i; del.bezelStyle = .inline
-            list.addArrangedSubview(row([name, sec, warn, cool, key, share, mute, del]))
+            list.addArrangedSubview(row([name, sec, warn, cool, hold, key, share, mute, del]))
         }
     }
 
@@ -186,6 +190,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     @objc func editSec(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].seconds = num(f, 0, 7200); f.stringValue = "\(cfg.buffs[f.tag].seconds)"; changed() }
     @objc func editWarn(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].warn = num(f, 0, 600); f.stringValue = "\(cfg.buffs[f.tag].warn)"; changed() }
     @objc func editCool(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].cooldown = num(f, 0, 7200); f.stringValue = "\(cfg.buffs[f.tag].cooldown)"; changed() }
+    @objc func editHold(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; let v = num(f, 0, 7200); cfg.buffs[f.tag].hold = v > 0 ? v : nil; f.stringValue = "\(v)"; changed() }
     @objc func togShare(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].share = b.state == .on; changed() }
     @objc func togMute(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].mute = b.state == .on; changed() }
     @objc func remove(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs.remove(at: b.tag); changed(); rebuild() }
