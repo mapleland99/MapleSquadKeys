@@ -1,0 +1,43 @@
+# 메랜99 단축키 윈도우 exe 빌드 — 태그 win-v* (릴리스)를 만들면 윈도우 서버에서 이 저장소 소스(src/)로 빌드해
+# MapleSquadKeys_<버전>.zip 과 exe 의 SHA-256 을 Releases 에 올린다. Actions 화면 ‘Run workflow’ 로 돌리면 Artifacts 에만.
+# 직접 설치(스토어 아님)하는 사람용. 사이트(메랜99.com 공지사항 > 단축키 프로그램)의 ‘exe 직접 받기’가 이 파일을 가리킨다.
+name: win-keys
+on:
+  push:
+    tags: ["win-v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $csc /nologo /target:winexe /optimize+ /codepage:65001 /win32icon:icon.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Security.dll /out:out\MapleSquadKeys.exe src\MapleSquadKeys.cs src\BuffCatalog.cs
+          if ($LASTEXITCODE) { exit 1 }
+          $v = (Get-Item out\MapleSquadKeys.exe).VersionInfo
+          $n = "MapleSquadKeys_$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
+          Copy-Item out\MapleSquadKeys.exe "out\$n.exe"
+          Compress-Archive -Path "out\$n.exe" -DestinationPath "out\$n.zip" -Force
+          $h = (Get-FileHash "out\$n.exe" -Algorithm SHA256).Hash
+          "$h  $n.exe" | Out-File -Encoding ascii "out\$n.exe.sha256.txt"
+          "### $n.exe" >> $env:GITHUB_STEP_SUMMARY
+          ('SHA-256: ' + $h) >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MapleSquadKeys-win
+          path: |
+            out/MapleSquadKeys_*.zip
+            out/MapleSquadKeys_*.exe.sha256.txt
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/MapleSquadKeys_*.zip
+            out/MapleSquadKeys_*.exe.sha256.txt
