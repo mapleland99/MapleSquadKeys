@@ -5,6 +5,7 @@
 // - 파티 공유: 공유 체크한 버프는 사이트 ‘파티 버프’로 파티원에게, 파티원 버프·파티 타이머도 작은 창에 같이
 import AppKit
 import CoreServices
+import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var status: NSStatusItem!
@@ -17,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var armed = false, authFail = false, netFail = false
     private var timerCount = 0
     private var lastMsg = ""
+    private var newVer = ""   // 사이트에 올라온 새 버전 (1.0.4: 윈도우판처럼 알림 + 메뉴 ‘새 버전 받기’)
     private var polling = false, pollN = 0
     private var lastShareWarn = Date.distantPast
 
@@ -102,6 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if cfg.gameOnly { info(game ? "게임 감지됨: \(front)" : "앞 화면: \(front.isEmpty ? "-" : front) (게임 아님)") }
         if !lastMsg.isEmpty { info(lastMsg) }
         menu.addItem(.separator())
+        if !newVer.isEmpty {
+            menu.addItem(withTitle: "⬆ 새 버전 \(newVer) 받기", action: #selector(openUpdate), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+        }
         menu.addItem(withTitle: "버프 타이머 설정…", action: #selector(openSettings), keyEquivalent: ",").target = self
         let mv = NSMenuItem(title: overlay.view.moveMode ? "작은 창 위치 옮기기 끝" : "작은 창 위치 옮기기", action: #selector(toggleMove), keyEquivalent: "")
         mv.target = self; menu.addItem(mv)
@@ -288,18 +294,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 새 버전 알림: 사이트 /data/keys_mac_version.txt 첫 줄
+    /// 새 버전 알림 (윈도우판과 같게, 1.0.4): 켜고 30초 뒤 + 6시간마다 사이트 /data/keys_mac_version.txt 첫 줄을 읽어
+    /// 지금보다 높으면 ① 맥 알림(버전마다 한 번) ② 메뉴 막대 아이콘에 ‘⬆’ ③ 메뉴 맨 위 ‘⬆ 새 버전 … 받기’
     private func checkUpdate() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-            guard let url = URL(string: SITE + "/data/keys_mac_version.txt") else { return }
-            URLSession.shared.dataTask(with: url) { data, resp, _ in
-                guard (resp as? HTTPURLResponse)?.statusCode == 200, let d = data, let s = String(data: d, encoding: .utf8)?
-                        .components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return }
-                if s.compare(APP_VERSION, options: .numeric) == .orderedDescending {
-                    DispatchQueue.main.async { self.lastMsg = "새 버전 \(s) 이 나왔어요 — 메랜99 공지사항에서 받아 주세요" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.fetchVersion() }
+        Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.fetchVersion() }
+    }
+    private func fetchVersion() {
+        guard let url = URL(string: SITE + "/data/keys_mac_version.txt") else { return }
+        URLSession.shared.dataTask(with: url) { data, resp, _ in
+            guard (resp as? HTTPURLResponse)?.statusCode == 200, let d = data, let s = String(data: d, encoding: .utf8)?
+                    .components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces), !s.isEmpty,
+                  s.compare(APP_VERSION, options: .numeric) == .orderedDescending else { return }
+            DispatchQueue.main.async {
+                self.newVer = s
+                self.lastMsg = "새 버전 \(s) 이 나왔어요 — 아래 ‘새 버전 받기’"
+                self.status.button?.title = " ⬆"
+                self.status.button?.imagePosition = .imageLeft
+                let key = "notifiedVersion"
+                if UserDefaults.standard.string(forKey: key) != s {
+                    UserDefaults.standard.set(s, forKey: key)
+                    self.notifyUpdate(s)
                 }
-            }.resume()
+            }
+        }.resume()
+    }
+    private func notifyUpdate(_ v: String) {
+        let c = UNUserNotificationCenter.current()
+        c.requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            guard ok else { return }
+            let n = UNMutableNotificationContent()
+            n.title = "\(APP_NAME) 새 버전 \(v)"
+            n.body = "메뉴 막대의 메랜99 아이콘 → ‘새 버전 받기’로 받아 주세요."
+            c.add(UNNotificationRequest(identifier: "update-\(v)", content: n, trigger: nil))
         }
+    }
+    @objc func openUpdate() {
+        if let u = URL(string: SITE + "/#notice/keys") { NSWorkspace.shared.open(u) }   // 공지사항 > 단축키 프로그램 (맥용 받기 버튼)
     }
 }
 
