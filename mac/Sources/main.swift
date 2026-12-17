@@ -108,6 +108,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(withTitle: "⬆ 새 버전 \(newVer) 받기", action: #selector(openUpdate), keyEquivalent: "").target = self
             menu.addItem(.separator())
         }
+        // 캐릭터 프리셋 (1.0.5): 본캐·부캐 버프 목록 바꾸기
+        let chars = cfg.charList, ci = cfg.charIndex(chars.count)
+        let cm = NSMenuItem(title: "캐릭터: \(chars[ci].name)", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for (i, c) in chars.enumerated() {
+            let it = NSMenuItem(title: "\(c.name)  (버프 \(c.buffs.count))", action: #selector(pickChar(_:)), keyEquivalent: "")
+            it.target = self; it.tag = i; it.state = i == ci ? .on : .off
+            sub.addItem(it)
+        }
+        sub.addItem(.separator())
+        sub.addItem(withTitle: "캐릭터 추가·이름 바꾸기…", action: #selector(openSettings), keyEquivalent: "").target = self
+        cm.submenu = sub
+        menu.addItem(cm)
         menu.addItem(withTitle: "버프 타이머 설정…", action: #selector(openSettings), keyEquivalent: ",").target = self
         let mv = NSMenuItem(title: overlay.view.moveMode ? "작은 창 위치 옮기기 끝" : "작은 창 위치 옮기기", action: #selector(toggleMove), keyEquivalent: "")
         mv.target = self; menu.addItem(mv)
@@ -135,6 +148,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         settings?.showWindow(nil)
         settings?.window?.makeKeyAndOrderFront(nil)
+    }
+    @objc func pickChar(_ it: NSMenuItem) {
+        cfg.switchChar(it.tag); cfg.save(); applyCfg()
+        settings?.reload(cfg)
+        lastMsg = "캐릭터: \(cfg.charName)"
     }
     @objc func toggleMove() { overlay.setMoveMode(!overlay.view.moveMode); updateOverlay() }
     @objc func openSite() { if let u = URL(string: SITE) { NSWorkspace.shared.open(u) } }
