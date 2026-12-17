@@ -176,6 +176,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let b = cfg.buffs[i], now = Date()
         // 쿨타임이 다 돌기 전엔 다시 눌러도 무시 (게임에서도 안 나감)
         if let cur = running.first(where: { $0.buff.name == b.name }), cur.hasCool, cur.coolLeft(now) > 0 { return }
+        // 1.0.7 (유저 2026-12-17 ‘홀리심볼 못 받은 사람한테 다시 주면 초기화됨’): 아직 ‘유지(초)’보다 많이 남았으면 보충으로 보고 시간 그대로 (공유도 안 함)
+        if b.holdSec > 0, let cur = running.first(where: { $0.buff.name == b.name && $0.kind == 0 }), cur.left(now) > Double(b.holdSec) { return }
         running.removeAll { $0.buff.name == b.name }   // 다시 누르면 처음부터
         let r = RunningBuff(buff: b, end: now.addingTimeInterval(Double(b.seconds)), coolEnd: b.cooldown > 0 ? now.addingTimeInterval(Double(b.cooldown)) : nil)
         r.ended = b.seconds <= 0
