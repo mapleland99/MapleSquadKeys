@@ -98,6 +98,15 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         let bottom = row([add, manual, link, statusLabel])
         statusLabel.textColor = .secondaryLabelColor
         root.addArrangedSubview(bottom)
+
+        // 맨 아래 오른쪽: 저장 · 창 숨기기 (윈도우판과 같게, 유저 2026-12-17 ‘맥은 저장·숨김 버튼이 없네’)
+        //   바꾸는 즉시 저장되지만, 고치던 칸까지 확실히 저장하고 ‘저장했어요’를 보여 주는 버튼. 숨기기 = 창만 닫고 메뉴 막대에서 계속 동작
+        let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let save = NSButton(title: "저장", target: self, action: #selector(saveNow))
+        let hide = NSButton(title: "창 숨기기", target: self, action: #selector(hideWindow))
+        let actions = row([spacer, save, hide])
+        root.addArrangedSubview(actions)
+        actions.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32).isActive = true
         rebuild()
     }
 
@@ -168,6 +177,19 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     @objc func addManual() {
         cfg.buffs.append(Buff(name: "새 버프", seconds: 200, key: "", warn: 10, share: true, icon: 0, cooldown: 0, mute: false))
         changed(); rebuild()
+    }
+    @objc func saveNow() {
+        window?.makeFirstResponder(nil)   // 고치던 칸(이름·초) 먼저 반영
+        cfg.save(); onChange?(cfg)
+        statusLabel.stringValue = "저장했어요"
+        let a = NSAlert(); a.messageText = "저장했어요"; a.informativeText = "버프 타이머 설정을 저장했어요."
+        a.addButton(withTitle: "확인")
+        if let w = window { a.beginSheetModal(for: w, completionHandler: nil) } else { a.runModal() }
+    }
+    @objc func hideWindow() {
+        window?.makeFirstResponder(nil)
+        cfg.save(); onChange?(cfg)
+        window?.performClose(nil)   // 창만 닫힘 — 프로그램은 위쪽 메뉴 막대(아이콘)에서 계속 동작, 다시 열기 = 메뉴 ‘버프 타이머 설정…’
     }
     @objc func openSite() {
         if let u = URL(string: SITE) { NSWorkspace.shared.open(u) }
