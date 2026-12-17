@@ -79,6 +79,10 @@ final class KeyWatcher {
     private var monitors: [Any] = []
     private var down: Set<UInt16> = []
     private var chat = false, chatAt = Date.distantPast
+    // 1.0.6 (유저 2026-12-17 ‘맥은 채팅 치는데도 버프가 등록됨’): 맥 한글 입력기는 글자를 조합하던 중 Enter 를 누르면
+    //   첫 Enter 가 조합만 끝내고(게임은 아직 채팅 중) 두 번째 Enter 에 보내지는 일이 있어, Enter 를 번갈아 세면 한 번씩 밀림
+    //   → 다음 채팅 때 ‘채팅 아님’으로 알고 글자가 버프 키로 잡힘. 채팅을 닫은 Enter 뒤 2.5초 안에 다른 키 없이 또 Enter = 같은 보내기로 보고 무시
+    private var closedAt = Date.distantPast, keysSinceClose = 0
 
     /// 손쉬운 사용 권한 (없으면 맥이 허용 창을 띄움)
     static func trusted(prompt: Bool) -> Bool {
@@ -104,7 +108,7 @@ final class KeyWatcher {
     }
 
     private func inChat() -> Bool {
-        if chat && Date().timeIntervalSince(chatAt) > 15 { chat = false }
+        if chat && Date().timeIntervalSince(chatAt) > 20 { chat = false }
         return chat
     }
 
@@ -122,8 +126,16 @@ final class KeyWatcher {
             if base == "F8" { onPartyKey?("stop"); return }
             if base == "F7" { onPartyKey?("reset"); return }
             let here = !gameOnly || KeyWatcher.frontIsGame().0
-            if base == "Enter" { if here { chat.toggle(); chatAt = Date() }; return }   // 게임 채팅창 열기/보내기
+            if base == "Enter" || base == "NumEnter" {   // 게임 채팅창 열기/보내기
+                guard here else { return }
+                let now = Date()
+                if chat { chat = false; closedAt = now; keysSinceClose = 0 }
+                else if now.timeIntervalSince(closedAt) < 2.5 && keysSinceClose == 0 { closedAt = .distantPast }   // 한글 조합 끝내기 + 보내기 두 번째 Enter
+                else { chat = true; chatAt = now }
+                return
+            }
             if base == "Esc" { chat = false; return }
+            keysSinceClose += 1
             if !here || inChat() { return }
             match(key: base, flags: e.modifierFlags)
         case .flagsChanged:
