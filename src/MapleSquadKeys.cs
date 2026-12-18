@@ -30,8 +30,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("메랜99 타이머 단축키")]
 [assembly: System.Reflection.AssemblyProduct("메랜99")]
-[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.2.0")]
 
 static class Program
 {
@@ -250,6 +250,7 @@ class KeyWatcher : IDisposable
     readonly HashSet<int> down = new HashSet<int>();
     public Action<int> OnKey;          // 버프 순서
     public List<Buff> Buffs = new List<Buff>();
+    public HashSet<int> ChatVks = new HashSet<int>();   // 1.6.2: 채팅 여는 키 (누르면 채팅 시작, 다음 Enter·Esc 가 끝)
     public bool GameOnly = true;
     public bool Paused;                // 설정 창에서 키를 고르는 중
     IntPtr lastFg = IntPtr.Zero; bool lastFgGame;
@@ -390,7 +391,8 @@ class KeyWatcher : IDisposable
                         else
                         {
                             keysSinceClose++;
-                            if (!injected && OnKey != null && here && !InChat()) Match(vk);
+                            if (!injected && here && ChatVks.Contains(vk)) { Chat = true; chatAt = Environment.TickCount; }   // 1.6.2: 모두·파티·친구·길드·원정대에게 채팅 단축키로 연 채팅
+                            else if (!injected && OnKey != null && here && !InChat()) Match(vk);
                         }
                     }
                 }
@@ -431,6 +433,7 @@ class BuffConfig
     public int Opacity = 85;      // %
     public const int Scale = 90;  // % — 90% 고정 (유저 2026-11-30, 크기 칸 없앰)
     public int X = -1, Y = -1;    // 오버레이 위치 (-1 = 화면 오른쪽 위)
+    public string ChatKeys = "";  // 1.6.2: 채팅 여는 키 (모두·파티·친구·길드·원정대에게 채팅 단축키, 쉼표로 여러 개). 누르면 채팅 시작, 다음 Enter·Esc 가 끝
     public List<Buff> Buffs = new List<Buff>();
     // 캐릭터 프리셋: 파일엔 char=이름(순서대로) · cur=고른 번호 · buff=고른 캐릭터 버프 · cbuff=번호\t버프(다른 캐릭터)
     //   예전 버전(1.5.x)은 char·cur·cbuff 를 모르고 buff 줄(고른 캐릭터)만 읽음
@@ -474,6 +477,20 @@ class BuffConfig
     static string FilePath { get { return Path.Combine(Program.Dir, "buffs.txt"); } }
     public bool Active { get { return Enabled && Buffs.Count > 0; } }
 
+    /// 채팅 여는 키 → 가상 키 번호 (Enter·Esc·F7~F9·틀린 이름은 bad 로)
+    public static HashSet<int> ChatVks(string s, List<string> bad)
+    {
+        var set = new HashSet<int>();
+        foreach (string raw in (s ?? "").Split(new[] { ',', ' ', '/' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string t = raw.Trim(); bool c, a, sh; int vk;
+            if (t.Length == 0) continue;
+            if (!BuffKeys.Parse(t, out c, out a, out sh, out vk) || vk == 0x0D || vk == 0x1B || vk == 0x76 || vk == 0x77 || vk == 0x78) { if (bad != null) bad.Add(t); continue; }
+            set.Add(BuffKeys.Norm(vk));
+        }
+        return set;
+    }
+
     public static BuffConfig Load()
     {
         var c = new BuffConfig();
@@ -492,6 +509,7 @@ class BuffConfig
                 else if (k == "gameonly") c.GameOnly = v == "1";
                 else if (k == "voice") c.Voice = v == "1";
                 else if (k == "partyview") c.PartyView = v == "1";
+                else if (k == "chatkeys") c.ChatKeys = v.Trim();
                 else if (k == "opacity" && int.TryParse(v, out n)) c.Opacity = Math.Max(30, Math.Min(100, n));
                 else if (k == "pos")
                 {
@@ -552,6 +570,7 @@ class BuffConfig
             sb.AppendLine("partyview=" + (PartyView ? "1" : "0"));
             sb.AppendLine("opacity=" + Opacity);
             sb.AppendLine("pos=" + X + "," + Y);
+            sb.AppendLine("chatkeys=" + (ChatKeys ?? "").Replace("\r", "").Replace("\n", ""));
             var chars = CharList;
             foreach (var ch in chars) sb.AppendLine("char=" + ch.Name.Replace("\r", " ").Replace("\n", " "));
             sb.AppendLine("cur=" + Cur);
@@ -778,6 +797,7 @@ class BuffSettingsForm : Form
     readonly CheckBox enabled = new CheckBox(), gameOnly = new CheckBox(), partyView = new CheckBox();
     readonly TrackBar opacity = new TrackBar();
     readonly Button moveBtn = new Button();
+    readonly TextBox chatKeys = new TextBox();   // 1.6.2 채팅 여는 키
     readonly ComboBox charBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };   // 1.6.0 캐릭터 프리셋
     readonly Button charDel = new Button();
     bool charLoading;
@@ -796,7 +816,7 @@ class BuffSettingsForm : Form
         cfg = c;
         Text = "버프 타이머 설정 - 메랜99 단축키";
         Icon = icon; StartPosition = FormStartPosition.CenterScreen; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false;
-        ClientSize = new Size(760, 590); Font = new Font("Malgun Gothic", 9.5f); KeyPreview = true;   // 1.6.0: ‘다시 눌러도 유지’ 칸 때문에 680 → 760
+        ClientSize = new Size(760, 624); Font = new Font("Malgun Gothic", 9.5f); KeyPreview = true;   // 1.6.0: ‘다시 눌러도 유지’ 칸 때문에 680 → 760
 
         var help = new Label
         {
@@ -924,12 +944,17 @@ class BuffSettingsForm : Form
 
         partyView.Text = "사이트 파티 타이머 · 다른 파티원 버프도 작은 창에 같이 보기 (사이트와 연결 필요)";
         partyView.AutoSize = true; partyView.Location = new Point(16, 518); partyView.Checked = cfg.PartyView;
-        var save = new Button { Text = "저장", Location = new Point(556, 550), Size = new Size(90, 30) };
-        var close = new Button { Text = "닫기", Location = new Point(656, 550), Size = new Size(90, 30) };
+        // 1.6.2 (유저 2026-12-18 ‘모두·파티·친구·길드·원정대에게 채팅은 설정한 키로 바로 채팅에 들어가서 우리가 모름’ — 끝내는 건 Enter)
+        var chatLbl = new Label { Text = "채팅 여는 키", AutoSize = true, Location = new Point(16, 551) };
+        chatKeys.Location = new Point(100, 547); chatKeys.Size = new Size(140, 24); chatKeys.Text = cfg.ChatKeys ?? "";
+        var chatHint = new Label { AutoSize = true, Location = new Point(248, 551), ForeColor = Color.DimGray,
+            Text = "모두·파티·친구·길드·원정대에게 채팅 키 (예: F1, F2 · 쉼표로 여러 개). 그 키 ~ Enter 사이엔 버프 키 무시" };
+        var save = new Button { Text = "저장", Location = new Point(556, 584), Size = new Size(90, 30) };
+        var close = new Button { Text = "닫기", Location = new Point(656, 584), Size = new Size(90, 30) };
         save.Click += delegate { if (Collect()) { if (OnSaved != null) OnSaved(cfg); MessageBox.Show(this, "저장했어요.", Program.NAME); } };
         close.Click += delegate { Close(); };
 
-        Controls.AddRange(new Control[] { help, enabled, gameOnly, charLbl, charBox, charAdd, charRen, charDel, grid, pick, add, del, link, look, partyView, save, close });
+        Controls.AddRange(new Control[] { help, enabled, gameOnly, charLbl, charBox, charAdd, charRen, charDel, grid, pick, add, del, link, look, partyView, chatLbl, chatKeys, chatHint, save, close });
         FillChars();
     }
 
@@ -1095,6 +1120,10 @@ class BuffSettingsForm : Form
             bool mute = !(r.Cells["sound"].Value is bool && (bool)r.Cells["sound"].Value);
             list.Add(new Buff { Name = name, Seconds = sec, Cooldown = cool, Key = key, Warn = sec > 0 ? warn : 0, Share = share, Icon = icon, Mute = mute, Hold = sec > 0 ? hold : 0 });
         }
+        var badChat = new List<string>();
+        BuffConfig.ChatVks(chatKeys.Text, badChat);
+        if (badChat.Count > 0) { chatKeys.Focus(); MessageBox.Show(this, "‘채팅 여는 키’에 쓸 수 없는 키: " + string.Join(", ", badChat.ToArray()) + "\n키 이름(F1, F2, Tab …)을 쉼표로 적어 주세요. Enter·Esc·F7·F8·F9 는 안 돼요.", Program.NAME, MessageBoxButtons.OK, MessageBoxIcon.Warning); return false; }
+        cfg.ChatKeys = chatKeys.Text.Trim();
         cfg.Buffs = list; cfg.Enabled = enabled.Checked; cfg.GameOnly = gameOnly.Checked; cfg.PartyView = partyView.Checked;
         cfg.Opacity = opacity.Value;
         return true;
@@ -1301,7 +1330,7 @@ class KeysApp : ApplicationContext
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/data/keys_version.txt");
-                req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.UserAgent = "MapleSquadKeys/1.6.1";
+                req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.UserAgent = "MapleSquadKeys/1.6.2";
                 string txt;
                 using (var res = (HttpWebResponse)req.GetResponse())
                 using (var rd = new StreamReader(res.GetResponseStream(), Encoding.UTF8)) txt = rd.ReadToEnd();
@@ -1346,7 +1375,7 @@ class KeysApp : ApplicationContext
     void RegisterBuffKeys()
     {
         buffFailed = "";
-        watcher.Buffs = buffCfg.Buffs; watcher.GameOnly = buffCfg.GameOnly;
+        watcher.Buffs = buffCfg.Buffs; watcher.GameOnly = buffCfg.GameOnly; watcher.ChatVks = BuffConfig.ChatVks(buffCfg.ChatKeys, null);
         if (!buffCfg.Active) { watcher.Stop(); return; }
         if (!watcher.Start()) buffFailed = "키 감지를 시작하지 못했어요";
     }
@@ -1554,7 +1583,7 @@ class KeysApp : ApplicationContext
         {
             var req = (HttpWebRequest)WebRequest.Create(Program.SITE + path);
             req.Method = method; req.Timeout = 6000; req.ReadWriteTimeout = 6000;
-            req.UserAgent = "MapleSquadKeys/1.6.1"; req.Headers["X-Keys-Token"] = token ?? "";
+            req.UserAgent = "MapleSquadKeys/1.6.2"; req.Headers["X-Keys-Token"] = token ?? "";
             if (body != null)
             {
                 byte[] b = Encoding.UTF8.GetBytes(body);
@@ -1910,7 +1939,7 @@ static class SiteSound
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/api/tts?t=" + Uri.EscapeDataString(text));
-                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.6.1";
+                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.6.2";
                 using (var res = (HttpWebResponse)req.GetResponse())
                 using (var s = res.GetResponseStream())
                 using (var ms = new MemoryStream()) { s.CopyTo(ms); wav = ms.ToArray(); }
