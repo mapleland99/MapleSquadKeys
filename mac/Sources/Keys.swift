@@ -75,6 +75,7 @@ final class KeyWatcher {
     var onPartyKey: ((String) -> Void)?       // F7 · F8 · F9 → "reset" · "stop" · "start"
     var buffs: [Buff] = []
     var gameOnly = true
+    var chatKeys: Set<String> = []            // 1.0.9: 채팅 여는 키 (모두·파티·친구·길드·원정대에게) — 누르면 채팅 시작, 다음 Enter·Esc 가 끝
     var paused = false                        // 설정 창에서 키를 정하는 중
     private var monitors: [Any] = []
     private var down: Set<UInt16> = []
@@ -141,6 +142,7 @@ final class KeyWatcher {
             }
             if base == "Esc" { chat = false; return }
             keysSinceClose += 1
+            if here && chatKeys.contains(base) { chat = true; chatAt = Date(); return }   // 1.0.9: 채팅 단축키로 연 채팅
             if !here || inChat() { return }
             match(key: base, flags: e.modifierFlags)
         case .flagsChanged:
