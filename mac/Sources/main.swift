@@ -169,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func applyCfg() {
         keys.buffs = cfg.enabled ? cfg.buffs : []
         keys.gameOnly = cfg.gameOnly
+        keys.chatKeys = BuffConfig.parseChatKeys(cfg.chatKeys).keys
         var names: [String] = []
         for b in cfg.buffs where !b.name.isEmpty { names.append(b.name); if b.cooldown > 0 { names.append(b.name + " 사용 가능") } }
         Sound.shared.prefetch(names)
