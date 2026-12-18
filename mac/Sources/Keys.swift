@@ -107,6 +107,10 @@ final class KeyWatcher {
         return (ok, name)
     }
 
+    /// 지금 ‘게임 채팅 중’으로 보고 버프 키를 쉬는지 (메뉴에 표시 · ‘채팅 상태 풀기’)
+    var chatting: Bool { inChat() }
+    func clearChat() { chat = false; closedAt = .distantPast; down.removeAll() }
+
     private func inChat() -> Bool {
         if chat && Date().timeIntervalSince(chatAt) > 20 { chat = false }
         return chat
@@ -118,8 +122,9 @@ final class KeyWatcher {
         case .keyUp:
             down.remove(e.keyCode)
         case .keyDown:
-            if e.isARepeat || down.contains(e.keyCode) { return }   // 꾹 누르고 있으면 한 번만
-            down.insert(e.keyCode)
+            // 1.0.8 (유저 2026-12-17 ‘Esc 눌러도 채팅 상태가 안 풀리고 버프가 씹힘’): 키를 뗀 신호(keyUp)를 한 번 놓치면
+            //   그 키가 down 에 남아 다음부터 아예 무시됐음 (Enter·Esc 도). 맥은 꾹 누름을 isARepeat 로 알 수 있으니 keyDown 은 그것만 봄
+            if e.isARepeat { return }   // 꾹 누르고 있으면 한 번만
             guard let base = KeyNames.byCode[e.keyCode] else { return }
             // 파티 타이머: F9 전체 시작 · F8 전체 정지 · F7 전체 초기화 (사이트 파티 타이머 화면이 열려 있을 때만 서버가 받음)
             if base == "F9" { onPartyKey?("start"); return }
