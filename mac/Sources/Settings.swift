@@ -71,6 +71,15 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         let sl = NSSlider(value: Double(cfg.opacity), minValue: 30, maxValue: 100, target: self, action: #selector(opacity(_:)))
         sl.widthAnchor.constraint(equalToConstant: 160).isActive = true
         op.addArrangedSubview(sl)
+        // 1.0.9 (유저 2026-12-18 ‘모두·파티·친구·길드·원정대에게 채팅은 설정한 키로 바로 채팅에 들어가서 우리가 모름’ — 끝내는 건 Enter)
+        let cl = NSTextField(labelWithString: "   채팅 여는 키"); op.addArrangedSubview(cl)
+        let cf = NSTextField(string: cfg.chatKeys ?? ""); cf.placeholderString = "예: F1, F2"; cf.target = self; cf.action = #selector(editChatKeys(_:))
+        cf.cell?.sendsActionOnEndEditing = true
+        cf.toolTip = "모두·파티·친구·길드·원정대에게 채팅을 여는 키 (여러 개는 쉼표). 그 키를 누르고 Enter 를 누를 때까지 버프 키를 무시해요"
+        cf.widthAnchor.constraint(equalToConstant: 110).isActive = true
+        op.addArrangedSubview(cf)
+        let ch = NSTextField(labelWithString: "모두·파티·친구·길드·원정대에게 채팅 키"); ch.textColor = .secondaryLabelColor; ch.font = .systemFont(ofSize: 11)
+        op.addArrangedSubview(ch)
         root.addArrangedSubview(op)
 
         // 머리줄
@@ -190,6 +199,13 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     @objc func editSec(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].seconds = num(f, 0, 7200); f.stringValue = "\(cfg.buffs[f.tag].seconds)"; changed() }
     @objc func editWarn(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].warn = num(f, 0, 600); f.stringValue = "\(cfg.buffs[f.tag].warn)"; changed() }
     @objc func editCool(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; cfg.buffs[f.tag].cooldown = num(f, 0, 7200); f.stringValue = "\(cfg.buffs[f.tag].cooldown)"; changed() }
+    @objc func editChatKeys(_ f: NSTextField) {
+        let r = BuffConfig.parseChatKeys(f.stringValue)
+        if !r.bad.isEmpty { statusLabel.stringValue = "‘채팅 여는 키’에 쓸 수 없는 키: \(r.bad.joined(separator: ", ")) (F1, F2, Tab … · Enter·Esc·F7~F9 는 안 돼요)"; return }
+        let v = f.stringValue.trimmingCharacters(in: .whitespaces)
+        cfg.chatKeys = v.isEmpty ? nil : v; changed()
+        statusLabel.stringValue = v.isEmpty ? "채팅 여는 키를 지웠어요" : "채팅 여는 키: \(v)"
+    }
     @objc func editHold(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; let v = num(f, 0, 7200); cfg.buffs[f.tag].hold = v > 0 ? v : nil; f.stringValue = "\(v)"; changed() }
     @objc func togShare(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].share = b.state == .on; changed() }
     @objc func togMute(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].mute = b.state == .on; changed() }
