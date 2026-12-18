@@ -103,6 +103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let (game, front) = KeyWatcher.frontIsGame()
         if cfg.gameOnly { info(game ? "게임 감지됨: \(front)" : "앞 화면: \(front.isEmpty ? "-" : front) (게임 아님)") }
         if !lastMsg.isEmpty { info(lastMsg) }
+        if keys.chatting {   // 1.0.8: 채팅 중으로 보고 버프 키를 쉬는 중이면 알려 주고 바로 풀 수 있게
+            info("💬 게임 채팅 중으로 보고 버프 키를 쉬는 중 (Enter·Esc 로 풀림)")
+            menu.addItem(withTitle: "채팅 상태 풀기", action: #selector(clearChat), keyEquivalent: "").target = self
+        }
         menu.addItem(.separator())
         if !newVer.isEmpty {
             menu.addItem(withTitle: "⬆ 새 버전 \(newVer) 받기", action: #selector(openUpdate), keyEquivalent: "").target = self
@@ -149,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings?.showWindow(nil)
         settings?.window?.makeKeyAndOrderFront(nil)
     }
+    @objc func clearChat() { keys.clearChat(); lastMsg = "채팅 상태를 풀었어요 — 버프 키가 다시 먹어요" }
     @objc func pickChar(_ it: NSMenuItem) {
         cfg.switchChar(it.tag); cfg.save(); applyCfg()
         settings?.reload(cfg)
