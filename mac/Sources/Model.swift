@@ -61,6 +61,20 @@ struct BuffConfig: Codable {
     var buffs: [Buff] = []
     var chars: [CharProfile]? = nil   // 캐릭터 프리셋 (없으면 ‘기본’ 하나)
     var cur: Int? = nil               // 고른 캐릭터
+    var chatKeys: String? = nil       // 1.0.9: 채팅 여는 키 (모두·파티·친구·길드·원정대에게 채팅 단축키, 쉼표로 여러 개). 누르면 채팅 시작, 다음 Enter·Esc 가 끝
+
+    /// 채팅 여는 키 이름들 (모르는 키·Enter·Esc·F7~F9 는 bad 로)
+    static func parseChatKeys(_ s: String?) -> (keys: Set<String>, bad: [String]) {
+        var keys = Set<String>(), bad: [String] = []
+        let known = Set(KeyNames.byCode.values)
+        for raw in (s ?? "").components(separatedBy: CharacterSet(charactersIn: ", /")) {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { continue }
+            let n = t.count <= 3 && (t.hasPrefix("f") || t.hasPrefix("F")) ? t.uppercased() : (t.count == 1 ? t.uppercased() : t)
+            if !known.contains(n) || ["Enter", "Esc", "F7", "F8", "F9"].contains(n) { bad.append(t) } else { keys.insert(n) }
+        }
+        return (keys, bad)
+    }
 
     var active: Bool { enabled && !buffs.isEmpty }
 
