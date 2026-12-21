@@ -167,22 +167,6 @@ enum Catalog {
         return out
     }
 
-    struct Change { let id: Int; let oldSec: Int; let newSec: Int; let oldCool: Int; let newCool: Int }
-    /// 1.0.10: 사이트 목록에서 시간·쿨타임이 바뀐 버프 (메인 스레드에서 부름) — 유저 2026-12-21 ‘메소 가드 180초’
-    static var onChanged: (([Change]) -> Void)?
-
-    /// 저장된 버프 중 스킬 ID 가 같고 값이 예전 목록 값 그대로인 것만 새 값으로 (직접 고친 시간은 그대로). 바뀐 게 있으면 true
-    static func apply(_ buffs: inout [Buff], _ changes: [Change]) -> Bool {
-        var any = false
-        for i in buffs.indices {
-            for c in changes where buffs[i].icon == c.id {
-                if buffs[i].seconds == c.oldSec && c.newSec != c.oldSec { buffs[i].seconds = c.newSec; any = true }
-                if buffs[i].cooldown == c.oldCool && c.newCool != c.oldCool { buffs[i].cooldown = c.newCool; any = true }
-            }
-        }
-        return any
-    }
-
     static func refresh() {
         if Catalog.remote == nil, let t = try? String(contentsOf: Catalog.cacheFile, encoding: .utf8) { Catalog.remote = Catalog.parse(t) }
         guard let url = URL(string: SITE + "/data/buffs.txt") else { return }
@@ -190,17 +174,7 @@ enum Catalog {
             guard let data = data, (resp as? HTTPURLResponse)?.statusCode == 200, let text = String(data: data, encoding: .utf8) else { return }
             let list = Catalog.parse(text)
             if list.isEmpty { return }
-            DispatchQueue.main.async {
-                let before = Catalog.all
-                Catalog.remote = list
-                var changed: [Change] = []
-                for e in list where e.id > 0 {
-                    if let o = before.first(where: { $0.id == e.id }), o.seconds != e.seconds || o.cooldown != e.cooldown {
-                        changed.append(Change(id: e.id, oldSec: o.seconds, newSec: e.seconds, oldCool: o.cooldown, newCool: e.cooldown))
-                    }
-                }
-                if !changed.isEmpty { Catalog.onChanged?(changed) }
-            }
+            DispatchQueue.main.async { Catalog.remote = list }
             try? text.write(to: Catalog.cacheFile, atomically: true, encoding: .utf8)
         }.resume()
     }
