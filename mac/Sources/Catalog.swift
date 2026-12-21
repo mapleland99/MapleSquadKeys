@@ -50,7 +50,7 @@ let BUFF_CATALOG: [CatalogEntry] = [
     CatalogEntry(group: "도적", id: 4201002, name: "대거 부스터", seconds: 200, cooldown: 0),
     CatalogEntry(group: "도적", id: 4111001, name: "메소 업", seconds: 120, cooldown: 0),
     CatalogEntry(group: "도적", id: 4111002, name: "쉐도우 파트너", seconds: 180, cooldown: 0),
-    CatalogEntry(group: "도적", id: 4211005, name: "메소 가드", seconds: 120, cooldown: 0),
+    CatalogEntry(group: "도적", id: 4211005, name: "메소 가드", seconds: 180, cooldown: 0),
     CatalogEntry(group: "도적", id: 4211003, name: "픽파킷", seconds: 180, cooldown: 0),
     CatalogEntry(group: "도적", id: 4121006, name: "스피릿 자벨릿", seconds: 120, cooldown: 0),
     CatalogEntry(group: "도적", id: 4221006, name: "연막탄", seconds: 60, cooldown: 600),
