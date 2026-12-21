@@ -30,8 +30,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("메랜99 타이머 단축키")]
 [assembly: System.Reflection.AssemblyProduct("메랜99")]
-[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.3.0")]
 
 static class Program
 {
@@ -1290,6 +1290,7 @@ class KeysApp : ApplicationContext
 
         overlay = new BuffOverlay(buffCfg);
         SiteSound.Prefetch(buffCfg);   // 버프 이름 음성을 미리 받아 둠 (알림 때 기다리거나 못 받는 일 없게)
+        BuffCatalog.Changed = delegate(List<BuffCatalog.Change> ch) { ui.Post(delegate { SyncCatalog(ch); }, null); };
         BuffCatalog.Refresh(Program.SITE);   // 버프 목록·아이콘을 사이트에서 받아 둠 (목록이 바뀌어도 프로그램을 다시 받을 필요 없게)
         overlay.OnMoved = delegate { buffCfg.Save(); };
         watcher.OnKey = delegate(int i) { ui.Post(delegate { StartBuff(i); }, null); };
@@ -1410,6 +1411,18 @@ class KeysApp : ApplicationContext
         };
         settings.FormClosed += delegate { overlay.Cfg = buffCfg; overlay.ApplyLook(); overlay.SetMoveMode(false); UpdateOverlay(); settings = null; };
         settings.Show(); settings.Activate();
+    }
+
+    // 1.6.3: 사이트 버프 목록에서 시간·쿨타임이 바뀌면 저장된 버프(모든 캐릭터)도 맞춤 — 목록에서 고른 그대로 둔 것만, 직접 고친 값은 그대로
+    // 설정 창이 열려 있으면 그 창이 저장할 때 덮어쓰므로 건너뜀 (다음에 목록이 또 바뀔 때 맞춤)
+    void SyncCatalog(List<BuffCatalog.Change> ch)
+    {
+        if (settings != null && !settings.IsDisposed) return;
+        bool any = false;
+        foreach (var p in buffCfg.CharList) if (BuffCatalog.Apply(p.Buffs, ch)) any = true;
+        if (!any) return;
+        buffCfg.Save();
+        lastMsg = "버프 시간을 사이트 목록에 맞췄어요";
     }
 
     // 1.6.0: 트레이에서 캐릭터 고르기 → 그 캐릭터의 버프 키로 바로 바꿈
