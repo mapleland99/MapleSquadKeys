@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu(); menu.delegate = self
         status.menu = menu
 
+        Catalog.onChanged = { [weak self] ch in self?.syncCatalog(ch) }
         Catalog.refresh()
         applyCfg()
         keys.onBuffKey = { [weak self] i in self?.startBuff(i) }
@@ -152,6 +153,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         settings?.showWindow(nil)
         settings?.window?.makeKeyAndOrderFront(nil)
+    }
+    /// 1.0.10: 사이트 버프 목록에서 시간·쿨타임이 바뀌면 저장된 버프(모든 캐릭터)도 맞춤 — 목록에서 고른 그대로 둔 것만, 직접 고친 값은 그대로.
+    /// 설정 창이 열려 있으면 그 창 사본도 같이 새로 읽게 함
+    private func syncCatalog(_ ch: [Catalog.Change]) {
+        var l = cfg.charList
+        var any = false
+        for i in l.indices { if Catalog.apply(&l[i].buffs, ch) { any = true } }
+        guard any else { return }
+        cfg.chars = l; cfg.buffs = l[cfg.charIndex(l.count)].buffs
+        cfg.save(); applyCfg()
+        settings?.reload(cfg)
+        lastMsg = "버프 시간을 사이트 목록에 맞췄어요"
     }
     @objc func clearChat() { keys.clearChat(); lastMsg = "채팅 상태를 풀었어요 — 버프 키가 다시 먹어요" }
     @objc func pickChar(_ it: NSMenuItem) {
