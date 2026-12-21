@@ -53,7 +53,7 @@ static class BuffCatalog
         new Entry { Group = "도적", Id = 4201002, Name = "대거 부스터", Seconds = 200, Icon = "" },
         new Entry { Group = "도적", Id = 4111001, Name = "메소 업", Seconds = 120, Icon = "" },
         new Entry { Group = "도적", Id = 4111002, Name = "쉐도우 파트너", Seconds = 180, Icon = "" },
-        new Entry { Group = "도적", Id = 4211005, Name = "메소 가드", Seconds = 120, Icon = "" },
+        new Entry { Group = "도적", Id = 4211005, Name = "메소 가드", Seconds = 180, Icon = "" },
         new Entry { Group = "도적", Id = 4211003, Name = "픽파킷", Seconds = 180, Icon = "" },
         new Entry { Group = "도적", Id = 4121006, Name = "스피릿 자벨릿", Seconds = 120, Icon = "" },
         new Entry { Group = "도적", Id = 4221006, Name = "연막탄", Seconds = 60, Cooldown = 600, Icon = "" },
@@ -83,6 +83,22 @@ static class BuffCatalog
     // 프로그램이 켜질 때·버프 목록 창을 열 때 사이트 /data/buffs.txt 를 받아 %APPDATA%\MapleSquad\buffs_catalog.txt 에 저장하고 씀.
     // 아이콘은 /img/bufficons/<ID>.png 를 %APPDATA%\MapleSquad\icons 에 받아 둠. 못 받으면 위의 기본 목록(All)·기본 아이콘.
     static Entry[] remote;
+    public class Change { public int Id, OldSec, NewSec, OldCool, NewCool; }
+    /// 사이트 목록에서 시간·쿨타임이 바뀐 버프 (뒤 스레드에서 부름)
+    public static System.Action<System.Collections.Generic.List<Change>> Changed;
+    /// 저장된 버프 중 스킬 ID 가 같고 값이 예전 목록 값 그대로인 것만 새 값으로 (직접 고친 시간은 그대로). 바뀐 게 있으면 true
+    public static bool Apply(System.Collections.Generic.IEnumerable<Buff> buffs, System.Collections.Generic.List<Change> changes)
+    {
+        bool any = false;
+        foreach (var b in buffs)
+            foreach (var c in changes)
+            {
+                if (b.Icon != c.Id) continue;
+                if (b.Seconds == c.OldSec && c.NewSec != c.OldSec) { b.Seconds = c.NewSec; any = true; }
+                if (b.Cooldown == c.OldCool && c.NewCool != c.OldCool) { b.Cooldown = c.NewCool; any = true; }
+            }
+        return any;
+    }
     static readonly object gate = new object();
     static bool refreshing;
     public static Entry[] Current { get { var r = remote; return r != null && r.Length > 0 ? r : All; } }
@@ -120,7 +136,16 @@ static class BuffCatalog
                 var list = text == null ? null : Parse(text);
                 if (list != null && list.Length > 0)
                 {
+                    var before = Current;
                     remote = list;
+                    // 1.6.3: 시간·쿨타임이 바뀐 버프를 알림 → 저장된 버프 중 예전 값 그대로인 것만 새 값으로 (유저 2026-12-21 ‘메소 가드 180초’)
+                    var changed = new System.Collections.Generic.List<Change>();
+                    foreach (var e in list)
+                        foreach (var o in before)
+                            if (o.Id == e.Id && e.Id > 0 && (o.Seconds != e.Seconds || o.Cooldown != e.Cooldown))
+                            { changed.Add(new Change { Id = e.Id, OldSec = o.Seconds, NewSec = e.Seconds, OldCool = o.Cooldown, NewCool = e.Cooldown }); break; }
+                    var cb = Changed;
+                    if (changed.Count > 0 && cb != null) try { cb(changed); } catch { }
                     try { System.IO.Directory.CreateDirectory(Dir); System.IO.File.WriteAllText(CacheFile, text, new System.Text.UTF8Encoding(false)); } catch { }
                     // 아이콘: 사이트 그림을 받아 둠 (하루 지난 것은 다시 — 사이트에서 그림을 바꿔도 따라감)
                     var done = new System.Collections.Generic.HashSet<int>();
