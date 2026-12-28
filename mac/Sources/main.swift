@@ -12,6 +12,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cfg = BuffConfig.load()
     private let keys = KeyWatcher()
     private let overlay = Overlay()
+    private let alertPanel = AlertPanel()     // 1.0.10 게임 위 알림 창
+    private var recentAlerts: [AlertItem] = []   // 메뉴 ‘최근 알림’
+    private var alertLast = -1                   // 받은 마지막 알림 번호 (-1 = 아직 처음)
     private var settings: SettingsWindow?
     private var running: [RunningBuff] = []
     private var party: [RunningBuff] = []
@@ -72,6 +75,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         keys.start()
         Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.poll() }
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in guard let self = self else { return }; if self.alertPanel.isVisible || !self.alertPanel.view.items.isEmpty { self.alertPanel.refresh(cfg: self.cfg) } }
+        alertPanel.onMoved = { [weak self] o in
+            guard let self = self else { return }
+            self.cfg.ax = Double(o.x); self.cfg.ay = Double(o.y + self.alertPanel.frame.height); self.cfg.save()
+            self.settings?.cfg.ax = self.cfg.ax; self.settings?.cfg.ay = self.cfg.ay
+        }
         // 권한을 나중에 켜면 감시를 다시 걸어야 키가 들어옴
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self = self else { return }
@@ -128,6 +137,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: "버프 타이머 설정…", action: #selector(openSettings), keyEquivalent: ",").target = self
         let mv = NSMenuItem(title: overlay.view.moveMode ? "작은 창 위치 옮기기 끝" : "작은 창 위치 옮기기", action: #selector(toggleMove), keyEquivalent: "")
         mv.target = self; menu.addItem(mv)
+        // 1.0.10 게임 위 알림: 켜고 끄기 · 위치 옮기기 · 알림 받을 사냥터 고르기 · 최근 알림
+        let am = NSMenuItem(title: "게임 위 알림", action: nil, keyEquivalent: "")
+        let asub = NSMenu()
+        let aon = NSMenuItem(title: "파티 신청·자리 알림 받기", action: #selector(toggleAlerts), keyEquivalent: "")
+        aon.target = self; aon.state = cfg.alertOn != false ? .on : .off; asub.addItem(aon)
+        asub.addItem(withTitle: alertPanel.view.moveMode ? "알림 창 위치 옮기기 끝" : "알림 창 위치 옮기기", action: #selector(toggleAlertMove), keyEquivalent: "").target = self
+        asub.addItem(withTitle: "알림 받을 사냥터·자리 고르기 (사이트)…", action: #selector(openWatch), keyEquivalent: "").target = self
+        asub.addItem(.separator())
+        if recentAlerts.isEmpty { let n = NSMenuItem(title: "최근 알림 없음", action: nil, keyEquivalent: ""); n.isEnabled = false; asub.addItem(n) }
+        let tf = DateFormatter(); tf.dateFormat = "HH:mm"
+        for a in recentAlerts.reversed() {
+            let t = a.text.count > 40 ? String(a.text.prefix(40)) + "…" : a.text
+            let it = NSMenuItem(title: "\(tf.string(from: a.at))  \(t)", action: #selector(openAlert(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = a.link; asub.addItem(it)
+        }
+        am.submenu = asub
+        menu.addItem(am)
         menu.addItem(withTitle: "메랜99 열기", action: #selector(openSite), keyEquivalent: "").target = self
         if !KeyWatcher.trusted(prompt: false) {
             menu.addItem(withTitle: "손쉬운 사용 권한 열기…", action: #selector(openAccessibility), keyEquivalent: "").target = self
@@ -142,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             s.onChange = { [weak self] c in
                 guard let self = self else { return }
                 var n = c; n.x = self.cfg.x; n.y = self.cfg.y          // 위치는 작은 창이 정한 값 그대로
+                n.ax = self.cfg.ax; n.ay = self.cfg.ay; n.alertOn = self.cfg.alertOn   // 1.0.10 알림 창 위치·켜기는 메뉴가 정한 값 그대로
                 if n.x != c.x || n.y != c.y { n.save(); self.settings?.cfg.x = n.x; self.settings?.cfg.y = n.y }
                 self.cfg = n; self.applyCfg()
             }
@@ -278,10 +305,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.timerCount = j["count"] as? Int ?? 0
                 self.pollN += 1
                 if self.pollN % 2 == 0 { self.pollParty(tok) }
+                if self.pollN % 5 == 0 && self.cfg.alertOn != false { self.pollAlerts(tok) }   // 1.0.10: 7.5초마다 사이트 알림
             } else if code == 401 { self.authFail = true; self.armed = false }
             else { self.netFail = true }
         }
     }
+
+    /// 1.0.10 사이트 알림 (/api/keys/alerts, 탭 줄: LAST 번호 / A 번호 종류 글 링크) → 게임 위 알림 창 + 소리. 처음엔 마지막 번호만 받음
+    private func pollAlerts(_ tok: String) {
+        Net.call("GET", "/api/keys/alerts?after=\(max(0, alertLast))", token: tok) { [weak self] code, data in
+            guard let self = self, code == 200, let data = data, let text = String(data: data, encoding: .utf8) else { return }
+            var last = self.alertLast, got: [AlertItem] = []
+            for raw in text.components(separatedBy: "\n") {
+                let p = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r")).components(separatedBy: "\t")
+                if p.first == "LAST", p.count >= 2, let n = Int(p[1]) { if self.alertLast < 0 { last = n } }
+                else if p.first == "A", p.count >= 5, let n = Int(p[1]), self.alertLast >= 0 {
+                    got.append(AlertItem(id: n, kind: p[2], text: p[3], link: p[4], at: Date())); last = max(last, n)
+                }
+            }
+            self.alertLast = max(last, 0)
+            if got.isEmpty { return }
+            for a in got { self.alertPanel.add(a); self.recentAlerts.append(a) }
+            if self.recentAlerts.count > 10 { self.recentAlerts.removeFirst(self.recentAlerts.count - 10) }
+            self.alertPanel.refresh(cfg: self.cfg)
+            NSSound(named: "Glass")?.play()
+        }
+    }
+
+    @objc func toggleAlerts() {
+        cfg.alertOn = !(cfg.alertOn ?? true); cfg.save(); settings?.cfg.alertOn = cfg.alertOn
+        if cfg.alertOn == false { alertPanel.view.items = []; alertPanel.refresh(cfg: cfg) }
+    }
+    @objc func toggleAlertMove() { alertPanel.setMoveMode(!alertPanel.view.moveMode); alertPanel.refresh(cfg: cfg) }
+    @objc func openWatch() { if let u = URL(string: SITE + "/#watch") { NSWorkspace.shared.open(u) } }
+    @objc func openAlert(_ sender: NSMenuItem) { if let s = sender.representedObject as? String, let u = URL(string: s) { NSWorkspace.shared.open(u) } }
 
     /// 사이트 파티 타이머(T 줄) + 다른 파티원이 공유한 버프(B 줄) — 탭으로 나눈 줄
     private func pollParty(_ tok: String) {
