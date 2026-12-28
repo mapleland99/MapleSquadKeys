@@ -30,8 +30,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("메랜99 타이머 단축키")]
 [assembly: System.Reflection.AssemblyProduct("메랜99")]
-[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.3.0")]
 
 static class Program
 {
@@ -433,6 +433,8 @@ class BuffConfig
     public int Opacity = 85;      // %
     public const int Scale = 90;  // % — 90% 고정 (유저 2026-11-30, 크기 칸 없앰)
     public int X = -1, Y = -1;    // 오버레이 위치 (-1 = 화면 오른쪽 위)
+    public bool AlertOn = true;   // 1.6.3: 사이트 알림(내 파티 신청·자리 알림)을 게임 위 알림 창에
+    public int AX = -1, AY = -1;  // 1.6.3: 알림 창 위치 (-1 = 화면 위 가운데) — 버프 타이머와 따로
     public string ChatKeys = "";  // 1.6.2: 채팅 여는 키 (모두·파티·친구·길드·원정대에게 채팅 단축키, 쉼표로 여러 개). 누르면 채팅 시작, 다음 Enter·Esc 가 끝
     public List<Buff> Buffs = new List<Buff>();
     // 캐릭터 프리셋: 파일엔 char=이름(순서대로) · cur=고른 번호 · buff=고른 캐릭터 버프 · cbuff=번호\t버프(다른 캐릭터)
@@ -510,6 +512,13 @@ class BuffConfig
                 else if (k == "voice") c.Voice = v == "1";
                 else if (k == "partyview") c.PartyView = v == "1";
                 else if (k == "chatkeys") c.ChatKeys = v.Trim();
+                else if (k == "alerts") c.AlertOn = v == "1";
+                else if (k == "apos")
+                {
+                    var p = v.Split(',');
+                    int x, y;
+                    if (p.Length == 2 && int.TryParse(p[0], out x) && int.TryParse(p[1], out y)) { c.AX = x; c.AY = y; }
+                }
                 else if (k == "opacity" && int.TryParse(v, out n)) c.Opacity = Math.Max(30, Math.Min(100, n));
                 else if (k == "pos")
                 {
@@ -571,6 +580,8 @@ class BuffConfig
             sb.AppendLine("opacity=" + Opacity);
             sb.AppendLine("pos=" + X + "," + Y);
             sb.AppendLine("chatkeys=" + (ChatKeys ?? "").Replace("\r", "").Replace("\n", ""));
+            sb.AppendLine("alerts=" + (AlertOn ? "1" : "0"));
+            sb.AppendLine("apos=" + AX + "," + AY);
             var chars = CharList;
             foreach (var ch in chars) sb.AppendLine("char=" + ch.Name.Replace("\r", " ").Replace("\n", " "));
             sb.AppendLine("cur=" + Cur);
@@ -607,6 +618,126 @@ class RunningBuff
     public bool HasCool { get { return CoolEnd != DateTime.MinValue; } }
     // 화면에서 사라질 시각: 지속 끝 + 5초, 쿨타임이 있으면 ‘사용 가능’ 5초 보여 준 뒤
     public bool Gone(DateTime now) { return HasCool ? CoolLeft(now) < -5 && Left(now) < -5 : Left(now) < -5; }
+}
+
+// ====================================================================== 1.6.3 게임 위 알림 창 (사이트 알림: 내 파티 신청 · 자리 알림)
+//   버프 타이머 창과 따로 위치 (트레이 ‘알림 창 위치 옮기기’), 클릭 통과·포커스 안 뺏음. 알림 하나 = 카드 하나, 20초 뒤 사라짐, 최대 3개
+class AlertItem { public string Text, Kind, Link; public DateTime At; }
+
+class AlertOverlay : Form
+{
+    public readonly List<AlertItem> Items = new List<AlertItem>();
+    public BuffConfig Cfg;
+    public bool MoveMode;
+    public Action OnMoved;
+    public const int ShowSec = 20;
+    static readonly Color KEY = Color.FromArgb(1, 2, 3);
+    readonly Font big = new Font("Malgun Gothic", 10.5f, FontStyle.Bold), small = new Font("Malgun Gothic", 8.5f, FontStyle.Bold);
+    const int W = 320, RowH = 66;
+
+    public AlertOverlay(BuffConfig cfg)
+    {
+        Cfg = cfg;
+        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual; BackColor = KEY; TransparencyKey = KEY;
+        DoubleBuffered = true; Text = "메랜99 알림"; Opacity = 0.95;
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams
+    {
+        get { var cp = base.CreateParams; cp.ExStyle |= Win.WS_EX_LAYERED | Win.WS_EX_TRANSPARENT | Win.WS_EX_TOOLWINDOW | Win.WS_EX_NOACTIVATE | Win.WS_EX_TOPMOST; return cp; }
+    }
+
+    public void SetMoveMode(bool on)
+    {
+        MoveMode = on;
+        if (IsHandleCreated)
+        {
+            int ex = Win.GetWindowLong(Handle, Win.GWL_EXSTYLE);
+            Win.SetWindowLong(Handle, Win.GWL_EXSTYLE, on ? (ex & ~Win.WS_EX_TRANSPARENT) : (ex | Win.WS_EX_TRANSPARENT));
+        }
+        Cursor = on ? Cursors.SizeAll : Cursors.Default;
+        Refresh2();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (!MoveMode || e.Button != MouseButtons.Left) return;
+        Win.ReleaseCapture();
+        Win.SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
+        Cfg.AX = Left; Cfg.AY = Top;
+        if (OnMoved != null) OnMoved();
+    }
+
+    public void Add(AlertItem a)
+    {
+        Items.Add(a);
+        while (Items.Count > 3) Items.RemoveAt(0);
+        Refresh2();
+    }
+
+    /// 지난 알림 빼고 크기·위치 맞추고 보이기/숨기기 (UI 스레드, 1초마다 불림)
+    public void Refresh2()
+    {
+        DateTime now = DateTime.Now;
+        Items.RemoveAll(delegate(AlertItem a) { return (now - a.At).TotalSeconds > ShowSec; });
+        int rows = MoveMode && Items.Count == 0 ? 1 : Items.Count;
+        if (rows == 0) { if (Visible) Hide(); return; }
+        var wa = Screen.PrimaryScreen.WorkingArea;
+        int x = Cfg.AX >= 0 ? Cfg.AX : wa.Left + (wa.Width - W) / 2, y = Cfg.AY >= 0 ? Cfg.AY : wa.Top + 60;
+        bool on = false;
+        foreach (var sc in Screen.AllScreens) if (sc.WorkingArea.Contains(x + 10, y + 10)) on = true;
+        if (!on) { x = wa.Left + (wa.Width - W) / 2; y = wa.Top + 60; }
+        int h = rows * RowH + 2;
+        if (!Visible) { Show(); SetMoveMode2(); }
+        if (Left != x || Top != y || Width != W || Height != h) SetBounds(x, y, W, h);
+        Win.SetWindowPos(Handle, Win.HWND_TOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_NOACTIVATE);
+        Invalidate();
+    }
+
+    void SetMoveMode2()
+    {
+        int ex = Win.GetWindowLong(Handle, Win.GWL_EXSTYLE);
+        Win.SetWindowLong(Handle, Win.GWL_EXSTYLE, MoveMode ? (ex & ~Win.WS_EX_TRANSPARENT) : (ex | Win.WS_EX_TRANSPARENT));
+    }
+
+    static GraphicsPath Round(RectangleF r, float rad)
+    {
+        var p = new GraphicsPath(); float d = rad * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure(); return p;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(KEY);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        var list = new List<AlertItem>(Items);
+        if (MoveMode && list.Count == 0) list.Add(new AlertItem { Kind = "applied", Text = "끌어서 옮기세요 — 파티 신청·자리 알림이 여기 떠요", At = DateTime.Now });
+        float y = 1;
+        var fmt = new StringFormat { Trimming = StringTrimming.EllipsisCharacter };
+        foreach (var a in list)
+        {
+            bool mine = a.Kind == "applied" || a.Kind == "accepted" || a.Kind == "invited" || a.Kind == "invite_ok" || a.Kind == "left" || a.Kind == "withdrawn";
+            bool bad = a.Kind == "rejected" || a.Kind == "kicked" || a.Kind == "disbanded" || a.Kind == "invite_no";
+            Color edge = bad ? Color.FromArgb(255, 110, 90) : mine ? Color.FromArgb(111, 230, 150) : Color.FromArgb(90, 170, 255);
+            var card = new RectangleF(1, y, W - 3, RowH - 6);
+            using (var path = Round(card, 10))
+            using (var b = new SolidBrush(Color.FromArgb(23, 29, 38)))
+            using (var pen = new Pen(edge, 2)) { g.FillPath(b, path); g.DrawPath(pen, path); }
+            string head = a.Kind.StartsWith("watch") ? "메랜99 자리 알림" : a.Kind == "pool" || a.Kind.StartsWith("invite") ? "메랜99 인력소" : "메랜99 내 파티";
+            using (var hb = new SolidBrush(edge)) g.DrawString(head, small, hb, card.X + 12, card.Y + 6);
+            using (var wb = new SolidBrush(Color.FromArgb(242, 244, 247)))
+                g.DrawString(a.Text, big, wb, new RectangleF(card.X + 12, card.Y + 22, card.Width - 24, card.Height - 26), fmt);
+            y += RowH;
+        }
+        if (MoveMode) using (var p = new Pen(Color.FromArgb(90, 170, 255), 2) { DashStyle = DashStyle.Dash }) g.DrawRectangle(p, 1, 1, Width - 3, Height - 3);
+    }
 }
 
 // ====================================================================== 게임 위 오버레이 (클릭 통과, 포커스 안 뺏음)
@@ -1236,6 +1367,9 @@ class KeysApp : ApplicationContext
     // 버프 타이머
     BuffConfig buffCfg = BuffConfig.Load();
     readonly BuffOverlay overlay;
+    readonly AlertOverlay alerts;                                  // 1.6.3 게임 위 알림 창
+    readonly List<AlertItem> recentAlerts = new List<AlertItem>();  // 트레이 ‘최근 알림’ (눌러서 사이트 열기)
+    long alertLast = -1;                                           // 받은 마지막 알림 번호 (-1 = 아직 처음)
     readonly List<RunningBuff> running = new List<RunningBuff>();
     List<RunningBuff> party = new List<RunningBuff>();   // 사이트에서 받은 파티 타이머·다른 파티원 버프 (3초마다 새로)
     BuffSettingsForm settings;
@@ -1275,6 +1409,28 @@ class KeysApp : ApplicationContext
             charMenu.DropDownItems.Add(new ToolStripSeparator());
             charMenu.DropDownItems.Add("캐릭터 추가·이름 바꾸기…", null, delegate { OpenSettings(); });
         };
+        // 1.6.3 게임 위 알림 (유저 2026-12-28 ‘내 파티 신청 알림 · 조건 맞는 파티 글 알림’): 켜고 끄기 · 위치 옮기기 · 최근 알림 열기
+        var alertMenu = new ToolStripMenuItem("게임 위 알림");
+        menu.Items.Add(alertMenu);
+        menu.Opening += delegate
+        {
+            alertMenu.DropDownItems.Clear();
+            var onIt = new ToolStripMenuItem("파티 신청·자리 알림 받기") { Checked = buffCfg.AlertOn };
+            onIt.Click += delegate { buffCfg.AlertOn = !buffCfg.AlertOn; buffCfg.Save(); if (!buffCfg.AlertOn) { alerts.Items.Clear(); alerts.Refresh2(); } };
+            alertMenu.DropDownItems.Add(onIt);
+            var mv = new ToolStripMenuItem(alerts.MoveMode ? "알림 창 위치 다 옮김" : "알림 창 위치 옮기기");
+            mv.Click += delegate { alerts.SetMoveMode(!alerts.MoveMode); if (!alerts.MoveMode) buffCfg.Save(); };
+            alertMenu.DropDownItems.Add(mv);
+            alertMenu.DropDownItems.Add("알림 받을 사냥터·자리 고르기 (사이트)…", null, delegate { try { System.Diagnostics.Process.Start(Program.SITE + "/#watch"); } catch { } });
+            alertMenu.DropDownItems.Add(new ToolStripSeparator());
+            if (recentAlerts.Count == 0) alertMenu.DropDownItems.Add(new ToolStripMenuItem("최근 알림 없음") { Enabled = false });
+            for (int i = recentAlerts.Count - 1; i >= 0; i--)
+            {
+                var a = recentAlerts[i];
+                string label = a.At.ToString("HH:mm") + "  " + (a.Text.Length > 40 ? a.Text.Substring(0, 40) + "…" : a.Text);
+                alertMenu.DropDownItems.Add(label, null, delegate { try { System.Diagnostics.Process.Start(a.Link); } catch { } });
+            }
+        };
         menu.Items.Add("버프 타이머 설정", null, delegate { OpenSettings(); });
         menu.Items.Add("버프 타이머 모두 지우기", null, delegate { running.Clear(); UpdateOverlay(); ClearShared(); });
         menu.Items.Add("메랜99 열기", null, delegate { try { System.Diagnostics.Process.Start(Program.SITE); } catch { } });
@@ -1289,6 +1445,11 @@ class KeysApp : ApplicationContext
         ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
         overlay = new BuffOverlay(buffCfg);
+        alerts = new AlertOverlay(buffCfg);
+        alerts.OnMoved = delegate { buffCfg.AX = alerts.Cfg.AX; buffCfg.AY = alerts.Cfg.AY; buffCfg.Save(); };
+        var alertTick = new System.Windows.Forms.Timer { Interval = 1000 };
+        alertTick.Tick += delegate { if (alerts.Items.Count > 0 || alerts.Visible) alerts.Refresh2(); };
+        alertTick.Start();
         SiteSound.Prefetch(buffCfg);   // 버프 이름 음성을 미리 받아 둠 (알림 때 기다리거나 못 받는 일 없게)
         BuffCatalog.Refresh(Program.SITE);   // 버프 목록·아이콘을 사이트에서 받아 둠 (목록이 바뀌어도 프로그램을 다시 받을 필요 없게)
         overlay.OnMoved = delegate { buffCfg.Save(); };
@@ -1330,7 +1491,7 @@ class KeysApp : ApplicationContext
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/data/keys_version.txt");
-                req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.UserAgent = "MapleSquadKeys/1.6.2";
+                req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.UserAgent = "MapleSquadKeys/1.6.3";
                 string txt;
                 using (var res = (HttpWebResponse)req.GetResponse())
                 using (var rd = new StreamReader(res.GetResponseStream(), Encoding.UTF8)) txt = rd.ReadToEnd();
@@ -1583,7 +1744,7 @@ class KeysApp : ApplicationContext
         {
             var req = (HttpWebRequest)WebRequest.Create(Program.SITE + path);
             req.Method = method; req.Timeout = 6000; req.ReadWriteTimeout = 6000;
-            req.UserAgent = "MapleSquadKeys/1.6.2"; req.Headers["X-Keys-Token"] = token ?? "";
+            req.UserAgent = "MapleSquadKeys/1.6.3"; req.Headers["X-Keys-Token"] = token ?? "";
             if (body != null)
             {
                 byte[] b = Encoding.UTF8.GetBytes(body);
@@ -1629,11 +1790,40 @@ class KeysApp : ApplicationContext
             else { netFail = true; }   // 잠깐 끊김: 잡고 있던 상태는 그대로 (다음 확인까지)
             Log("status code=" + code + " armed=" + armed + " count=" + timerCount);
             if (code == 200 && (++partyN % 2) == 0) PollParty(tok);
+            if (code == 200 && buffCfg.AlertOn && (partyN % 5) == 0) PollAlerts(tok);   // 1.6.3: 7.5초마다 사이트 알림
             Thread.Sleep(1500);
         }
     }
 
     int partyN;
+    // 1.6.3: 사이트 알림(/api/keys/alerts) → 게임 위 알림 창 + 소리. 처음엔 마지막 번호만 받아 예전 알림은 안 띄움
+    void PollAlerts(string tok)
+    {
+        int code; string res = Call("GET", "/api/keys/alerts?after=" + Math.Max(0, alertLast), null, tok, out code);
+        if (code != 200 || res == null) return;
+        var got = new List<AlertItem>();
+        long last = alertLast;
+        foreach (string raw in res.Split('\n'))
+        {
+            var p = raw.TrimEnd('\r').Split('\t');
+            long n;
+            if (p[0] == "LAST" && p.Length >= 2 && long.TryParse(p[1], out n)) { if (alertLast < 0) last = n; }
+            else if (p[0] == "A" && p.Length >= 5 && long.TryParse(p[1], out n) && alertLast >= 0)
+            {
+                got.Add(new AlertItem { Kind = p[2], Text = p[3], Link = p[4], At = DateTime.Now });
+                if (n > last) last = n;
+            }
+        }
+        alertLast = Math.Max(last, 0);
+        if (got.Count == 0) return;
+        Log("alerts " + got.Count);
+        ui.Post(delegate
+        {
+            foreach (var a in got) { alerts.Add(a); recentAlerts.Add(a); }
+            while (recentAlerts.Count > 10) recentAlerts.RemoveAt(0);
+            if (buffCfg.Sound) try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
+        }, null);
+    }
     // 사이트 파티 타이머(도는 것) + 다른 파티원이 공유한 버프 → 작은 창에 같이 (설정 ‘같이 보기’를 끄면 안 받음)
     void PollParty(string tok)
     {
@@ -1939,7 +2129,7 @@ static class SiteSound
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(Program.SITE + "/api/tts?t=" + Uri.EscapeDataString(text));
-                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.6.2";
+                req.Timeout = 5000; req.ReadWriteTimeout = 5000; req.UserAgent = "MapleSquadKeys/1.6.3";
                 using (var res = (HttpWebResponse)req.GetResponse())
                 using (var s = res.GetResponseStream())
                 using (var ms = new MemoryStream()) { s.CopyTo(ms); wav = ms.ToArray(); }
