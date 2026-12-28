@@ -61,6 +61,8 @@ struct BuffConfig: Codable {
     var buffs: [Buff] = []
     var chars: [CharProfile]? = nil   // 캐릭터 프리셋 (없으면 ‘기본’ 하나)
     var cur: Int? = nil               // 고른 캐릭터
+    var alertOn: Bool? = nil          // 1.0.10: 게임 위 알림 (사이트 파티 신청·자리 알림), 없으면 켬
+    var ax: Double? = nil, ay: Double? = nil   // 1.0.10: 알림 창 위치 (왼쪽 위 기준, 없으면 화면 위 가운데)
     var chatKeys: String? = nil       // 1.0.9: 채팅 여는 키 (모두·파티·친구·길드·원정대에게 채팅 단축키, 쉼표로 여러 개). 누르면 채팅 시작, 다음 Enter·Esc 가 끝
 
     /// 채팅 여는 키 이름들 (모르는 키·Enter·Esc·F7~F9 는 bad 로)
