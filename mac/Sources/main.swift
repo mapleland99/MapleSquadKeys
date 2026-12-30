@@ -140,8 +140,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 1.0.10 게임 위 알림: 켜고 끄기 · 위치 옮기기 · 알림 받을 사냥터 고르기 · 최근 알림
         let am = NSMenuItem(title: "게임 위 알림", action: nil, keyEquivalent: "")
         let asub = NSMenu()
-        let aon = NSMenuItem(title: "파티 신청·자리 알림 받기", action: #selector(toggleAlerts), keyEquivalent: "")
-        aon.target = self; aon.state = cfg.alertOn != false ? .on : .off; asub.addItem(aon)
         asub.addItem(withTitle: alertPanel.view.moveMode ? "알림 창 위치 옮기기 끝" : "알림 창 위치 옮기기", action: #selector(toggleAlertMove), keyEquivalent: "").target = self
         asub.addItem(withTitle: "알림 받을 사냥터·자리 고르기 (사이트)…", action: #selector(openWatch), keyEquivalent: "").target = self
         asub.addItem(.separator())
@@ -153,7 +151,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             it.target = self; it.representedObject = a.link; asub.addItem(it)
         }
         am.submenu = asub
-        menu.addItem(am)
+        // ‘파티 기능 켜기’ (유저 2026-12-30): 켠 사람에게만 ‘게임 위 알림’ 메뉴가 보이고 알림을 받음. 기본은 켜짐
+        let pon = NSMenuItem(title: "파티 기능 켜기 (게임 위 알림)", action: #selector(toggleAlerts), keyEquivalent: "")
+        pon.target = self; pon.state = cfg.alertOn != false ? .on : .off
+        menu.addItem(pon)
+        if cfg.alertOn != false { menu.addItem(am) }
         menu.addItem(withTitle: "메랜99 열기", action: #selector(openSite), keyEquivalent: "").target = self
         if !KeyWatcher.trusted(prompt: false) {
             menu.addItem(withTitle: "손쉬운 사용 권한 열기…", action: #selector(openAccessibility), keyEquivalent: "").target = self
@@ -334,7 +336,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func toggleAlerts() {
         cfg.alertOn = !(cfg.alertOn ?? true); cfg.save(); settings?.cfg.alertOn = cfg.alertOn
-        if cfg.alertOn == false { alertPanel.view.items = []; alertPanel.refresh(cfg: cfg) }
+        if cfg.alertOn == false { if alertPanel.view.moveMode { alertPanel.setMoveMode(false) }; alertPanel.view.items = []; alertPanel.refresh(cfg: cfg) }
+        else { alertLast = -1 }   // 다시 켜면 처음처럼 마지막 번호만 받음
     }
     @objc func toggleAlertMove() { alertPanel.setMoveMode(!alertPanel.view.moveMode); alertPanel.refresh(cfg: cfg) }
     @objc func openWatch() { if let u = URL(string: SITE + "/#watch") { NSWorkspace.shared.open(u) } }
