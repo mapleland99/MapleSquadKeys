@@ -1409,15 +1409,23 @@ class KeysApp : ApplicationContext
             charMenu.DropDownItems.Add(new ToolStripSeparator());
             charMenu.DropDownItems.Add("캐릭터 추가·이름 바꾸기…", null, delegate { OpenSettings(); });
         };
-        // 1.6.3 게임 위 알림 (유저 2026-12-28 ‘내 파티 신청 알림 · 조건 맞는 파티 글 알림’): 켜고 끄기 · 위치 옮기기 · 최근 알림 열기
+        // 1.6.3 게임 위 알림 (유저 2026-12-28 ‘내 파티 신청 알림 · 조건 맞는 파티 글 알림’): 위치 옮기기 · 최근 알림 열기
+        //   ‘파티 기능 켜기’ (유저 2026-12-30): 켠 사람에게만 ‘게임 위 알림’ 메뉴가 보이고 알림을 받음. 기본은 켜짐 (설정 파일 alerts=)
+        var partyItem = new ToolStripMenuItem("파티 기능 켜기 (게임 위 알림)");
+        partyItem.Click += delegate
+        {
+            buffCfg.AlertOn = !buffCfg.AlertOn; buffCfg.Save();
+            if (!buffCfg.AlertOn) { if (alerts.MoveMode) alerts.SetMoveMode(false); alerts.Items.Clear(); alerts.Refresh2(); }
+            else alertLast = -1;   // 다시 켜면 처음처럼 마지막 번호만 받음 (꺼 둔 동안 쌓인 알림을 한꺼번에 띄우지 않게)
+        };
+        menu.Items.Add(partyItem);
         var alertMenu = new ToolStripMenuItem("게임 위 알림");
         menu.Items.Add(alertMenu);
         menu.Opening += delegate
         {
+            partyItem.Checked = buffCfg.AlertOn;
+            alertMenu.Visible = buffCfg.AlertOn;
             alertMenu.DropDownItems.Clear();
-            var onIt = new ToolStripMenuItem("파티 신청·자리 알림 받기") { Checked = buffCfg.AlertOn };
-            onIt.Click += delegate { buffCfg.AlertOn = !buffCfg.AlertOn; buffCfg.Save(); if (!buffCfg.AlertOn) { alerts.Items.Clear(); alerts.Refresh2(); } };
-            alertMenu.DropDownItems.Add(onIt);
             var mv = new ToolStripMenuItem(alerts.MoveMode ? "알림 창 위치 다 옮김" : "알림 창 위치 옮기기");
             mv.Click += delegate { alerts.SetMoveMode(!alerts.MoveMode); if (!alerts.MoveMode) buffCfg.Save(); };
             alertMenu.DropDownItems.Add(mv);
