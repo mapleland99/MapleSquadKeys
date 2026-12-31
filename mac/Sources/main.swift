@@ -389,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 알림 창 미리 보기: 1초 간격으로 한 장씩 → 새 카드가 위에서 밀고 들어오고 3장째에 맨 아래가 밀려 나감 (각 4초)
     @objc func testAlerts() {
         let demo = [AlertItem(id: -1, kind: "applied", text: "[미리 보기] 철수님이 ‘망4 파티 구합니다’에 신청했습니다", link: SITE, at: Date(), life: 4),
-                    AlertItem(id: -2, kind: "watch", text: "[미리 보기] 망각의 길4 · 비숍 자리 났습니다", link: SITE, at: Date(), dm: "0", life: 4),
+                    AlertItem(id: -2, kind: "watch", text: "[미리 보기] [배달] 망4 배달심 구합니다 · 내 자리 우4 · 지참비 -1,000", link: SITE, at: Date(), dm: "0", life: 4),
                     AlertItem(id: -3, kind: "accepted", text: "[미리 보기] ‘혼테일 원정’ 파티에 수락됐습니다", link: SITE, at: Date(), life: 4)]
         for (i, d) in demo.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.1) { [weak self] in
