@@ -72,14 +72,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         return f
     }
     /// 둥근 상자 (윈도우판 카드처럼) — 안에 세로로 쌓음
-    private func card(_ views: [NSView]) -> NSBox {
-        let b = NSBox(); b.boxType = .custom; b.cornerRadius = 10; b.borderWidth = 1
-        b.borderColor = .separatorColor; b.fillColor = .controlBackgroundColor; b.titlePosition = .noTitle
-        b.contentViewMargins = NSSize(width: 14, height: 10)
-        let st = NSStackView(views: views); st.orientation = .vertical; st.alignment = .leading; st.spacing = 8
-        b.contentView = st
-        return b
-    }
+    private func card(_ views: [NSView]) -> CardView { CardView(views) }
     private func page(_ views: [NSView]) -> NSView {
         let v = FlippedView()
         let st = NSStackView(views: views); st.orientation = .vertical; st.alignment = .leading; st.spacing = 12
@@ -88,7 +81,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         v.addSubview(st)
         NSLayoutConstraint.activate([st.leadingAnchor.constraint(equalTo: v.leadingAnchor), st.trailingAnchor.constraint(equalTo: v.trailingAnchor),
                                      st.topAnchor.constraint(equalTo: v.topAnchor), st.bottomAnchor.constraint(lessThanOrEqualTo: v.bottomAnchor)])
-        for x in views where x is NSBox { x.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -36).isActive = true }
+        for x in views where x is CardView { x.widthAnchor.constraint(equalTo: st.widthAnchor, constant: -36).isActive = true }
         return v
     }
     private var linked: Bool { TokenStore.load() != nil }
@@ -193,7 +186,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
                              NSButton(title: "미리 보기 (10초)", target: self, action: #selector(testOverlay))])])
         let pv = card([row([title("파티 타이머 · 다른 파티원 버프도 같이 보기"), spacer(), check("", cfg.partyView, #selector(togParty(_:)))])])
         let link = card([row([title("사이트와 연결"), spacer(), linkView()])])
-        for b in [opBox, pos, pv, link] { (b.contentView as? NSStackView)?.arrangedSubviews.first?.widthAnchor.constraint(equalToConstant: 740).isActive = true }
+        for b in [opBox, pos, pv, link] { b.stack.arrangedSubviews.first?.widthAnchor.constraint(equalToConstant: 740).isActive = true }
         return page([note("메이플스토리 월드를 전체 화면으로 써도 버프 창이 게임 위에 보입니다."), opBox, pos, pv, link])
     }
 
@@ -217,7 +210,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
                          row([NSButton(title: "＋ 사냥터 추가", target: self, action: #selector(addWatch)),
                               NSButton(title: "사이트에서 자세히 ↗", target: self, action: #selector(openMeWatch)), watchMsg])])
         let link = card([row([title("사이트와 연결"), spacer(), linkView()])])
-        for b in [on, aw, wbox, link] { (b.contentView as? NSStackView)?.arrangedSubviews.first?.widthAnchor.constraint(equalToConstant: 740).isActive = true }
+        for b in [on, aw, wbox, link] { b.stack.arrangedSubviews.first?.widthAnchor.constraint(equalToConstant: 740).isActive = true }
         return page([note("이 화면의 설정은 저장을 누르지 않아도 바로 적용됩니다."), on, aw, wbox, link])
     }
 
@@ -226,7 +219,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         cf.cell?.sendsActionOnEndEditing = true
         cf.widthAnchor.constraint(equalToConstant: 220).isActive = true
         let box = card([row([title("채팅 여는 키"), spacer(), cf]), note("예: F1, F2 · 쉼표로 여러 개 · Enter·Esc·F7·F8·F9 는 안 됩니다")])
-        (box.contentView as? NSStackView)?.arrangedSubviews.first?.widthAnchor.constraint(equalToConstant: 740).isActive = true
+        box.stack.arrangedSubviews.first?.widthAnchor.constraint(equalToConstant: 740).isActive = true
         return page([note("모두·파티·친구·길드·원정대에게 채팅을 단축키로 바로 여는 경우, 그 키를 적어 두면\nEnter 를 칠 때까지 버프 키를 무시합니다 (채팅 글자를 버프로 잘못 세지 않게)."), box])
     }
 
@@ -451,10 +444,16 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     var sheetRef: WatchAddSheet?
 
     // 키 정하기: 다음에 누르는 키 (Esc = 취소, Delete = 지우기)
+    //   1.0.11 커맨드 키 (아란 ↓↓+공격 등): 0.7초 안에 이어서 누르면 차례대로 이어 붙여 커맨드로 저장
+    private var capSeq: [String] = []
+    private var capTimer: Timer?
+    private var capButton: NSButton?
     @objc func captureKey(_ b: NSButton) {
         stopCapture()
         captureIndex = b.tag
+        capSeq = []; capButton = b
         b.title = "키를 누르시기 바랍니다…"
+        statusLabel.stringValue = "커맨드(예: ↓ ↓ Ctrl)는 키를 이어서 누르면 됩니다 · Esc 취소"
         onCapture?(true)
         captureMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in
             guard let self = self, self.captureIndex >= 0 else { return e }
@@ -462,7 +461,16 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             if e.type == .keyDown && e.keyCode == 51 { self.setKey(""); return nil }                            // Backspace = 지우기
             guard let n = KeyNames.name(of: e) else { return e.type == .keyDown ? nil : e }
             if ["F7", "F8", "F9"].contains(n) { self.statusLabel.stringValue = "F7·F8·F9은 파티 타이머 단축키라 버프 키로 못 씁니다"; return nil }
-            self.setKey(n)
+            if let last = self.capSeq.last, n.hasPrefix(last + "+") { self.capSeq.removeLast() }   // Ctrl 누른 채 1 → ‘Ctrl+1’ 한 키
+            if self.capSeq.count < 6 { self.capSeq.append(n) }
+            self.capButton?.title = KeyNames.pretty(self.capSeq.joined(separator: ">")) + " …"
+            self.capTimer?.invalidate()
+            self.capTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: false) { [weak self] _ in
+                guard let self = self, self.captureIndex >= 0, !self.capSeq.isEmpty else { return }
+                let k = self.capSeq.joined(separator: ">")
+                self.setKey(k)
+                self.statusLabel.stringValue = KeyNames.isCombo(k) ? "커맨드 \(KeyNames.pretty(k)) 로 정했습니다 (키 사이 0.6초 안에 누르면 시작)" : "‘\(KeyNames.pretty(k))’ 키로 정했습니다"
+            }
             return nil
         }
     }
@@ -471,6 +479,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         stopCapture(); rebuild()
     }
     private func stopCapture() {
+        capTimer?.invalidate(); capTimer = nil; capSeq = []; capButton = nil
         if let m = captureMonitor { NSEvent.removeMonitor(m) }
         captureMonitor = nil; captureIndex = -1
         onCapture?(false)
@@ -618,3 +627,26 @@ final class WatchAddSheet: NSWindowController, NSTableViewDataSource, NSTableVie
 }
 
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+/// 카드: 둥근 테두리 + 배경 (화이트·블랙 테마 색을 그릴 때마다 맞춤). 안에 세로 스택
+final class CardView: NSView {
+    let stack = NSStackView()
+    init(_ views: [NSView]) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
+        for v in views { stack.addArrangedSubview(v) }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+                                     stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+                                     stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+                                     stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10)])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        NSColor.controlBackgroundColor.setFill(); p.fill()
+        NSColor.separatorColor.setStroke(); p.lineWidth = 1; p.stroke()
+    }
+}
