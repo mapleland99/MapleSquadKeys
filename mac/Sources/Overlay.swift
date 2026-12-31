@@ -99,7 +99,9 @@ final class Overlay: NSPanel {
         let height = max(h, 30)
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         var top: CGFloat, left: CGFloat
-        if cfg.x >= 0 && cfg.y >= 0 { left = CGFloat(cfg.x); top = CGFloat(cfg.y) }
+        // 1.0.11: 다른 모니터(좌표가 음수일 수 있음)로 옮겨도 그대로 — 둘 다 -1 이면 아직 안 정함, 어느 화면에도 없으면 기본 자리
+        let set = !(cfg.x == -1 && cfg.y == -1) && NSScreen.screens.contains(where: { $0.frame.contains(NSPoint(x: cfg.x + 10, y: cfg.y - 10)) })
+        if set { left = CGFloat(cfg.x); top = CGFloat(cfg.y) }
         else { left = screen.maxX - OverlayView.width - 20; top = screen.maxY - 20 }
         let f = NSRect(x: left, y: top - height, width: OverlayView.width, height: height)
         if f != frame { setFrame(f, display: true) }
