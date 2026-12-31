@@ -153,7 +153,12 @@ final class RunningBuff {
 enum Catalog {
     static var cacheFile: URL { SUPPORT_DIR.appendingPathComponent("buffs_catalog.txt") }
     private(set) static var remote: [CatalogEntry]?
-    static var all: [CatalogEntry] { (remote?.isEmpty == false ? remote : nil) ?? BUFF_CATALOG }
+    /// 사이트 목록 + 사이트에 아직 없는 묶음은 기본 목록에서 (1.0.11: 프로그램에 아란을 넣었는데 사이트 목록이 옛것이면 안 보이던 것)
+    static var all: [CatalogEntry] {
+        guard let r = remote, !r.isEmpty else { return BUFF_CATALOG }
+        let groups = Set(r.map { $0.group })
+        return r + BUFF_CATALOG.filter { !groups.contains($0.group) }
+    }
 
     static func parse(_ text: String) -> [CatalogEntry] {
         var out: [CatalogEntry] = []
