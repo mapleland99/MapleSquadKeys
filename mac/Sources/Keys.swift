@@ -61,9 +61,16 @@ enum KeyNames {
         return p + base
     }
 
+    /// 1.0.11 커맨드 키 (아란 ↓↓+공격 등, 유저 2026-12-31): 키 이름을 ">" 로 이어 저장 — 예: "Down>Down>Ctrl"
+    static func steps(_ s: String) -> [String] { s.components(separatedBy: ">").filter { !$0.isEmpty } }
+    static func isCombo(_ s: String) -> Bool { s.contains(">") }
+    static let comboGap: TimeInterval = 0.6   // 커맨드 키 사이 최대 간격(초)
+
     /// 화면에 보일 이름 (맥 기호)
     static func pretty(_ s: String) -> String {
         if s.isEmpty { return "키 정하기" }
+        if isCombo(s) { return steps(s).map { pretty($0) }.joined(separator: " + ") }
+        if s == "Down" { return "↓" }; if s == "Up" { return "↑" }; if s == "Left" { return "←" }; if s == "Right" { return "→" }
         return s.replacingOccurrences(of: "Option", with: "⌥").replacingOccurrences(of: "Alt", with: "⌥")
             .replacingOccurrences(of: "Ctrl", with: "⌃").replacingOccurrences(of: "Cmd", with: "⌘")
             .replacingOccurrences(of: "Shift", with: "⇧")
@@ -73,6 +80,8 @@ enum KeyNames {
 final class KeyWatcher {
     var onBuffKey: ((Int) -> Void)?           // 버프 번호
     var onPartyKey: ((String) -> Void)?       // F7 · F8 · F9 → "reset" · "stop" · "start"
+    var onDmKey: (() -> Void)?        // 1.0.11 Ctrl+Shift+D
+    var off = false                    // 1.0.11 단축키 OFF
     var buffs: [Buff] = []
     var gameOnly = true
     var chatKeys: Set<String> = []            // 1.0.9: 채팅 여는 키 (모두·파티·친구·길드·원정대에게) — 누르면 채팅 시작, 다음 Enter·Esc 가 끝
@@ -99,12 +108,16 @@ final class KeyWatcher {
     }
     func stop() { monitors.forEach { NSEvent.removeMonitor($0) }; monitors = [] }
 
-    /// 지금 앞에 있는 앱이 메이플스토리 월드인지 (이름·번들 ID에 maple / 메이플 / msw, 원격 플레이 Parsec 포함)
+    /// 지금 앞에 있는 앱이 메이플스토리 월드인지 — 앱 이름·번들 ID 로만 (1.0.11, 윈도우판과 같게):
+    ///   예전엔 ‘maple’·‘메이플’만 들어가도 게임으로 봐서 이 프로그램(번들 ID 에 maple)·브라우저 창도 잡혔음
     static func frontIsGame() -> (Bool, String) {
         guard let app = NSWorkspace.shared.frontmostApplication else { return (false, "") }
         let name = app.localizedName ?? ""
-        let s = (name + " " + (app.bundleIdentifier ?? "")).lowercased()
-        let ok = s.contains("maple") || s.contains("메이플") || s.contains("msw") || s.contains("parsec")
+        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier { return (false, name) }
+        let n = name.lowercased(), b = (app.bundleIdentifier ?? "").lowercased()
+        let ok = n.contains("maplestory worlds") || n.contains("maplestoryworlds") || n.contains("메이플스토리 월드") || n == "msw"
+            || b.contains("maplestoryworlds") || b.hasSuffix(".msw") || b.contains(".msw.")
+            || n.contains("parsec") || b.contains("parsec")   // 원격 플레이 Parsec
         return (ok, name)
     }
 
@@ -126,6 +139,9 @@ final class KeyWatcher {
             // 1.0.8 (유저 2026-12-17 ‘Esc 눌러도 채팅 상태가 안 풀리고 버프가 씹힘’): 키를 뗀 신호(keyUp)를 한 번 놓치면
             //   그 키가 down 에 남아 다음부터 아예 무시됐음 (Enter·Esc 도). 맥은 꾹 누름을 isARepeat 로 알 수 있으니 keyDown 은 그것만 봄
             if e.isARepeat { return }   // 꾹 누르고 있으면 한 번만
+            // 1.0.11 자리 알림 → 작성자 디코 DM (윈도우판 Ctrl+Shift+D 와 같음): 알림이 떠 있을 때만 앱이 받음
+            if e.keyCode == 2 && e.modifierFlags.contains(.control) && e.modifierFlags.contains(.shift) { onDmKey?(); return }
+            if off { return }   // 1.0.11 메뉴 ‘단축키 ON’ 을 끈 동안 (버프 키·F7·F8·F9 무시)
             guard let base = KeyNames.byCode[e.keyCode] else { return }
             // 파티 타이머: F9 전체 시작 · F8 전체 정지 · F7 전체 초기화 (사이트 파티 타이머 화면이 열려 있을 때만 서버가 받음)
             if base == "F9" { onPartyKey?("start"); return }
@@ -159,8 +175,22 @@ final class KeyWatcher {
         }
     }
 
+    private var hist: [(String, Date)] = []   // 1.0.11 커맨드 키용: 최근 누른 키
     private func match(key: String, flags: NSEvent.ModifierFlags) {
-        for (i, b) in buffs.enumerated() {
+        let now = Date()
+        hist.append((key, now)); if hist.count > 8 { hist.removeFirst(hist.count - 8) }
+        for (i, b) in buffs.enumerated() where KeyNames.isCombo(b.key) {
+            let st = KeyNames.steps(b.key)
+            guard st.count >= 2, st.count <= hist.count else { continue }
+            let tail = Array(hist.suffix(st.count))
+            var ok = true
+            for j in 0..<st.count {
+                if KeyNames.parse(st[j]).key != tail[j].0 { ok = false; break }
+                if j > 0 && tail[j].1.timeIntervalSince(tail[j - 1].1) > KeyNames.comboGap { ok = false; break }
+            }
+            if ok { hist.removeAll(); onBuffKey?(i) }
+        }
+        for (i, b) in buffs.enumerated() where !KeyNames.isCombo(b.key) {
             let (m, k) = KeyNames.parse(b.key)
             if k != key { continue }
             // 정한 수식키가 안 눌렸으면 아님 (수식키 없이 정한 키는 수식키 상관없이)

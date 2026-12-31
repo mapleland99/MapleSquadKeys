@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var newVer = ""   // 사이트에 올라온 새 버전 (1.0.4: 윈도우판처럼 알림 + 메뉴 ‘새 버전 받기’)
     private var polling = false, pollN = 0
     private var lastShareWarn = Date.distantPast
+    private var dmTarget: AlertItem?   // 1.0.11 ⌃⇧D 로 열 작성자 DM (자리 알림이 떠 있는 동안)
 
     // MARK: 시작
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -33,6 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let i = CommandLine.arguments.firstIndex(of: "--shots"), i + 1 < CommandLine.arguments.count {   // 빌드 확인용 화면 사진 (GitHub Actions)
+            Shots.run(dir: CommandLine.arguments[i + 1]); return
+        }
+        applyTheme()
         // 이미 켜져 있으면(같은 앱이 다른 곳에 또 있어 링크가 그쪽을 연 경우 등) 링크 토큰만 저장하고 끝냄 — 켜져 있는 쪽이 파일을 다시 읽음
         let me = ProcessInfo.processInfo.processIdentifier
         if let bid = Bundle.main.bundleIdentifier,
@@ -54,9 +59,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyCfg()
         keys.onBuffKey = { [weak self] i in self?.startBuff(i) }
         keys.onPartyKey = { [weak self] cmd in self?.press(cmd) }
+        keys.onDmKey = { [weak self] in
+            guard let self = self, let a = self.dmTarget, Date().timeIntervalSince(a.at) <= a.sec else { return }
+            self.dmTarget = nil; AppDelegate.openDm(a)
+        }
         overlay.onMoved = { [weak self] o in
             guard let self = self else { return }
-            self.cfg.x = Double(o.x); self.cfg.y = Double(o.y + self.overlay.frame.height); self.cfg.save()
+            self.cfg.x = Double(o.x); self.cfg.y = Double(o.y + self.overlay.frame.height)
+            if self.cfg.x == -1 && self.cfg.y == -1 { self.cfg.x = 0 }   // (-1,-1) 은 ‘안 정함’ 표시라 피함
+            self.cfg.save()
             self.settings?.cfg.x = self.cfg.x; self.settings?.cfg.y = self.cfg.y   // 열려 있는 설정 창 사본도 (1.0.3)
         }
         // 전체 화면 게임(다른 Space)으로 넘어가도 작은 창이 따라오게 — Space 가 바뀌면 다시 맨 앞으로 (유저 제보 1.0.3 ‘전체화면이면 창이 안 뜸’)
@@ -70,7 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         if !KeyWatcher.trusted(prompt: true) {
-            lastMsg = "손쉬운 사용 권한을 켜 주세요 (시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용 → 메랜99 단축키)"
+            lastMsg = "손쉬운 사용 권한을 켜 주시기 바랍니다 (시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용 → 메랜99 단축키)"
         }
         keys.start()
         Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.poll() }
@@ -95,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let c = URLComponents(string: s), let t = c.queryItems?.first(where: { $0.name == "t" })?.value, t.count >= 20 else { return }
         TokenStore.save(t)
         authFail = false
-        lastMsg = "사이트와 연결됐어요"
+        lastMsg = "사이트와 연결됐습니다"
         poll()
     }
 
@@ -105,10 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func info(_ s: String) { let i = NSMenuItem(title: s, action: nil, keyEquivalent: ""); i.isEnabled = false; menu.addItem(i) }
         info("\(APP_NAME) \(APP_VERSION)")
         if TokenStore.load() == nil || authFail { info("⚠ 사이트와 연결 안 됨 — 파티 타이머 화면에서 ‘단축키 프로그램 켜기’") }
-        else if netFail { info("⚠ 서버에 잠깐 연결이 안 돼요") }
+        else if netFail { info("⚠ 서버에 잠깐 연결이 안 됩니다") }
         else if armed { info("● 파티 타이머 화면 열림 — F9 시작 · F8 정지 · F7 초기화 (타이머 \(timerCount)개)") }
         else { info("○ 사이트와 연결됨 · 파티 타이머 화면이 열리면 F7·F8·F9 사용") }
-        if !KeyWatcher.trusted(prompt: false) { info("⚠ 손쉬운 사용 권한이 꺼져 있어서 버프 키를 못 봐요") }
+        if !KeyWatcher.trusted(prompt: false) { info("⚠ 손쉬운 사용 권한이 꺼져 있어서 버프 키를 못 봅니다") }
         let (game, front) = KeyWatcher.frontIsGame()
         if cfg.gameOnly { info(game ? "게임 감지됨: \(front)" : "앞 화면: \(front.isEmpty ? "-" : front) (게임 아님)") }
         if !lastMsg.isEmpty { info(lastMsg) }
@@ -134,13 +145,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sub.addItem(withTitle: "캐릭터 추가·이름 바꾸기…", action: #selector(openSettings), keyEquivalent: "").target = self
         cm.submenu = sub
         menu.addItem(cm)
-        menu.addItem(withTitle: "버프 타이머 설정…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        // 1.0.11 단축키 ON/OFF (윈도우판 상태 창 스위치와 같음): 끄면 프로그램은 켜진 채 버프 키·F7·F8·F9 만 무시
+        let pw = NSMenuItem(title: keys.off ? "단축키 OFF — 눌러서 켜기" : "단축키 ON", action: #selector(togglePower), keyEquivalent: "")
+        pw.target = self; pw.state = keys.off ? .off : .on; menu.addItem(pw)
+        menu.addItem(withTitle: "설정…", action: #selector(openSettings), keyEquivalent: ",").target = self
         let mv = NSMenuItem(title: overlay.view.moveMode ? "작은 창 위치 옮기기 끝" : "작은 창 위치 옮기기", action: #selector(toggleMove), keyEquivalent: "")
         mv.target = self; menu.addItem(mv)
         // 1.0.10 게임 위 알림: 켜고 끄기 · 위치 옮기기 · 알림 받을 사냥터 고르기 · 최근 알림
         let am = NSMenuItem(title: "게임 위 알림", action: nil, keyEquivalent: "")
         let asub = NSMenu()
         asub.addItem(withTitle: alertPanel.view.moveMode ? "알림 창 위치 옮기기 끝" : "알림 창 위치 옮기기", action: #selector(toggleAlertMove), keyEquivalent: "").target = self
+        asub.addItem(withTitle: "알림 창 미리 보기", action: #selector(testAlerts), keyEquivalent: "").target = self
         asub.addItem(withTitle: "알림 받을 사냥터·자리 고르기 (사이트)…", action: #selector(openWatch), keyEquivalent: "").target = self
         asub.addItem(.separator())
         if recentAlerts.isEmpty { let n = NSMenuItem(title: "최근 알림 없음", action: nil, keyEquivalent: ""); n.isEnabled = false; asub.addItem(n) }
@@ -149,6 +164,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let t = a.text.count > 40 ? String(a.text.prefix(40)) + "…" : a.text
             let it = NSMenuItem(title: "\(tf.string(from: a.at))  \(t)", action: #selector(openAlert(_:)), keyEquivalent: "")
             it.target = self; it.representedObject = a.link; asub.addItem(it)
+            if a.dm != nil {
+                let d = NSMenuItem(title: "      └ 작성자에게 디스코드 DM" + (a.apply.isEmpty ? "" : " (지원 문구 복사)"), action: #selector(dmFromMenu(_:)), keyEquivalent: "")
+                d.target = self; d.tag = a.id; asub.addItem(d)
+            }
         }
         am.submenu = asub
         // ‘파티 기능 켜기’ (유저 2026-12-30): 켠 사람에게만 ‘게임 위 알림’ 메뉴가 보이고 알림을 받음. 기본은 켜짐
@@ -171,18 +190,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self = self else { return }
                 var n = c; n.x = self.cfg.x; n.y = self.cfg.y          // 위치는 작은 창이 정한 값 그대로
                 n.ax = self.cfg.ax; n.ay = self.cfg.ay; n.alertOn = self.cfg.alertOn   // 1.0.10 알림 창 위치·켜기는 메뉴가 정한 값 그대로
+                n.dark = self.cfg.dark
                 if n.x != c.x || n.y != c.y { n.save(); self.settings?.cfg.x = n.x; self.settings?.cfg.y = n.y }
                 self.cfg = n; self.applyCfg()
             }
             s.onClose = { [weak self] in self?.settings = nil }
             s.onCapture = { [weak self] on in self?.keys.paused = on }
+            s.onTheme = { [weak self] dark in
+                guard let self = self else { return }
+                self.cfg.dark = dark ? true : nil; self.cfg.save(); self.applyTheme()
+            }
+            s.onMoveOverlay = { [weak self] in self?.toggleMove() }
+            s.onTestOverlay = { [weak self] in self?.testOverlay() }
+            s.onMoveAlerts = { [weak self] in self?.toggleAlertMove() }
+            s.onTestAlerts = { [weak self] in self?.testAlerts() }
+            s.onAlertOn = { [weak self] on in
+                guard let self = self else { return }
+                if (self.cfg.alertOn != false) != on { self.toggleAlerts() }
+            }
             settings = s
         }
         NSApp.activate(ignoringOtherApps: true)
         settings?.showWindow(nil)
         settings?.window?.makeKeyAndOrderFront(nil)
     }
-    @objc func clearChat() { keys.clearChat(); lastMsg = "채팅 상태를 풀었어요 — 버프 키가 다시 먹어요" }
+    @objc func clearChat() { keys.clearChat(); lastMsg = "채팅 상태를 풀었습니다 — 버프 키가 다시 먹습니다" }
     @objc func pickChar(_ it: NSMenuItem) {
         cfg.switchChar(it.tag); cfg.save(); applyCfg()
         settings?.reload(cfg)
@@ -224,7 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func shareBuff(_ b: Buff) {
         guard let tok = TokenStore.load() else {
-            lastMsg = "버프 공유 안 됨: 사이트 파티 타이머 화면에서 ‘단축키 프로그램 켜기’를 한 번 눌러 주세요"; return
+            lastMsg = "버프 공유 안 됨: 사이트 파티 타이머 화면에서 ‘단축키 프로그램 켜기’를 한 번 눌러 주시기 바랍니다"; return
         }
         Net.call("POST", "/api/keys/buff", body: ["name": b.name, "seconds": b.seconds, "pre": b.warn, "icon": b.icon, "cool": b.cooldown], token: tok) { [weak self] code, data in
             self?.lastMsg = code == 200 ? "파티에 공유: \(b.name)" : "버프 공유 안 됨: \(Net.detail(data) ?? "서버 응답 \(code)")"
@@ -289,7 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let what = cmd == "start" ? "전체 시작" : cmd == "stop" ? "전체 정지" : "전체 초기화"
         Net.call("POST", "/api/keys/press", body: ["cmd": cmd], token: tok) { [weak self] code, data in
             let n = Net.json(data)["changed"] as? Int ?? 0
-            self?.lastMsg = code == 200 ? "\(what) (타이머 \(n)개)" : "키를 보냈지만 실패했어요: \(Net.detail(data) ?? "서버 응답 \(code)")"
+            self?.lastMsg = code == 200 ? "\(what) (타이머 \(n)개)" : "키를 보냈지만 실패했습니다: \(Net.detail(data) ?? "서버 응답 \(code)")"
         }
     }
 
@@ -322,12 +354,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let p = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r")).components(separatedBy: "\t")
                 if p.first == "LAST", p.count >= 2, let n = Int(p[1]) { if self.alertLast < 0 { last = n } }
                 else if p.first == "A", p.count >= 5, let n = Int(p[1]), self.alertLast >= 0 {
-                    got.append(AlertItem(id: n, kind: p[2], text: p[3], link: p[4], at: Date())); last = max(last, n)
+                    let dm = p.count >= 6 && !p[5].isEmpty && p[5].allSatisfy({ $0.isNumber }) ? p[5] : nil
+                    got.append(AlertItem(id: n, kind: p[2], text: p[3], link: p[4], at: Date(), dm: dm, apply: p.count >= 7 ? p[6] : "")); last = max(last, n)
                 }
             }
             self.alertLast = max(last, 0)
             if got.isEmpty { return }
-            for a in got { self.alertPanel.add(a); self.recentAlerts.append(a) }
+            for a in got { self.alertPanel.add(a); self.recentAlerts.append(a); if a.dm != nil { self.dmTarget = a } }
             if self.recentAlerts.count > 10 { self.recentAlerts.removeFirst(self.recentAlerts.count - 10) }
             self.alertPanel.refresh(cfg: self.cfg)
             NSSound(named: "Glass")?.play()
@@ -340,7 +373,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         else { alertLast = -1 }   // 다시 켜면 처음처럼 마지막 번호만 받음
     }
     @objc func toggleAlertMove() { alertPanel.setMoveMode(!alertPanel.view.moveMode); alertPanel.refresh(cfg: cfg) }
-    @objc func openWatch() { if let u = URL(string: SITE + "/#watch") { NSWorkspace.shared.open(u) } }
+    @objc func openWatch() { if let u = URL(string: SITE + "/#me-watch") { NSWorkspace.shared.open(u) } }   // 1.0.11 내 정보의 자리 알림으로
+
+    // MARK: 1.0.11 윈도우판과 맞춘 것
+    func applyTheme() { NSApp.appearance = NSAppearance(named: cfg.dark == true ? .darkAqua : .aqua) }   // 테마 화이트(기본) / 블랙
+    @objc func togglePower() { keys.off.toggle(); lastMsg = keys.off ? "단축키 OFF — 버프 키·F7·F8·F9 에 반응하지 않습니다" : "단축키 ON" }
+    /// 작성자 디스코드 DM 열기 + 내 지원 문구를 클립보드에 (보내기는 사람이 붙여 넣어서 — 대신 보내지 않음)
+    static func openDm(_ a: AlertItem) {
+        guard let id = a.dm, !id.isEmpty, id.allSatisfy({ $0.isNumber }) else { return }
+        if !a.apply.isEmpty { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(a.apply, forType: .string) }
+        if let app = URL(string: "discord://-/users/\(id)"), NSWorkspace.shared.urlForApplication(toOpen: app) != nil { NSWorkspace.shared.open(app) }
+        else if let web = URL(string: "https://discord.com/users/\(id)") { NSWorkspace.shared.open(web) }
+    }
+    @objc func dmFromMenu(_ it: NSMenuItem) { if let a = recentAlerts.first(where: { $0.id == it.tag }) { AppDelegate.openDm(a) } }
+    /// 알림 창 미리 보기: 1초 간격으로 한 장씩 → 새 카드가 위에서 밀고 들어오고 3장째에 맨 아래가 밀려 나감 (각 4초)
+    @objc func testAlerts() {
+        let demo = [AlertItem(id: -1, kind: "applied", text: "[미리 보기] 철수님이 ‘망4 파티 구합니다’에 신청했습니다", link: SITE, at: Date(), life: 4),
+                    AlertItem(id: -2, kind: "watch", text: "[미리 보기] 망각의 길4 · 비숍 자리 났습니다", link: SITE, at: Date(), dm: "0", life: 4),
+                    AlertItem(id: -3, kind: "accepted", text: "[미리 보기] ‘혼테일 원정’ 파티에 수락됐습니다", link: SITE, at: Date(), life: 4)]
+        for (i, d) in demo.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.1) { [weak self] in
+                guard let self = self else { return }
+                var a = d; a.at = Date(); self.alertPanel.add(a); self.alertPanel.refresh(cfg: self.cfg)
+            }
+        }
+        NSSound(named: "Glass")?.play()
+    }
+    /// 버프 창 미리 보기 (10초): 내 버프로 잠깐 띄워 봄
+    func testOverlay() {
+        let now = Date()
+        let list = cfg.buffs.isEmpty ? [Buff(name: "샤프 아이즈", seconds: 300, key: "", warn: 10, share: true, icon: 3121002, cooldown: 0, mute: true)] : cfg.buffs
+        for (i, b) in list.prefix(4).enumerated() {
+            var t = b; t.mute = true
+            running.append(RunningBuff(buff: t, end: now.addingTimeInterval(10 + Double(i) * 3), coolEnd: nil))
+        }
+        updateOverlay()
+    }
     @objc func openAlert(_ sender: NSMenuItem) { if let s = sender.representedObject as? String, let u = URL(string: s) { NSWorkspace.shared.open(u) } }
 
     /// 사이트 파티 타이머(T 줄) + 다른 파티원이 공유한 버프(B 줄) — 탭으로 나눈 줄
@@ -394,7 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   s.compare(APP_VERSION, options: .numeric) == .orderedDescending else { return }
             DispatchQueue.main.async {
                 self.newVer = s
-                self.lastMsg = "새 버전 \(s) 이 나왔어요 — 아래 ‘새 버전 받기’"
+                self.lastMsg = "새 버전 \(s) 이 나왔습니다 — 아래 ‘새 버전 받기’"
                 self.status.button?.title = " ⬆"
                 self.status.button?.imagePosition = .imageLeft
                 let key = "notifiedVersion"
@@ -411,7 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard ok else { return }
             let n = UNMutableNotificationContent()
             n.title = "\(APP_NAME) 새 버전 \(v)"
-            n.body = "메뉴 막대의 메랜99 아이콘 → ‘새 버전 받기’로 받아 주세요."
+            n.body = "메뉴 막대의 메랜99 아이콘 → ‘새 버전 받기’로 받아 주시기 바랍니다."
             c.add(UNNotificationRequest(identifier: "update-\(v)", content: n, trigger: nil))
         }
     }

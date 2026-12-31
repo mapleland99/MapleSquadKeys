@@ -1,0 +1,40 @@
+# 맥 버전 확인용 (mac-check 브랜치에 올리면 실행) — 빌드 로그와 화면 사진을 mac-check/ 폴더에 다시 올림. 릴리스는 안 함.
+name: mac-check
+on:
+  push:
+    branches: [mac-check]
+    paths: ["mac/**", ".github/workflows/mac-check.yml"]
+  workflow_dispatch:
+concurrency:
+  group: mac-check
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  check:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          mkdir -p mac-check
+          set +e
+          bash mac/build.sh > mac-check/build.log 2>&1
+          echo "exit=$?" >> mac-check/build.log
+          tail -60 mac-check/build.log
+      - name: Shots
+        run: |
+          APP="mac/build/메랜99 단축키.app/Contents/MacOS/MapleSquadKeys"
+          if [ -x "$APP" ]; then
+            rm -f mac-check/*.png
+            ( "$APP" --shots "$PWD/mac-check" > mac-check/shots.log 2>&1 & echo $! > /tmp/pid )
+            for i in $(seq 1 60); do sleep 1; kill -0 $(cat /tmp/pid) 2>/dev/null || break; done
+            kill $(cat /tmp/pid) 2>/dev/null || true
+          fi
+          ls -la mac-check
+      - name: Commit results
+        run: |
+          git config user.name "github-actions"; git config user.email "actions@github.com"
+          git add -f mac-check
+          git commit -m "mac-check 결과 [skip ci]" || exit 0
+          git push
