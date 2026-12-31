@@ -97,7 +97,12 @@ final class AlertPanel: NSPanel {
     func setMoveMode(_ on: Bool) { view.moveMode = on; ignoresMouseEvents = !on; view.needsDisplay = true }
 
     /// 새 카드: 위에서 들어오며 아래 카드를 밀어냄, 3장째가 오면 가장 오래된 카드가 빠짐
+    static let oldKeepSec: TimeInterval = 3   // 새 알림이 오면 먼저 와 있던 알림은 3초 뒤 사라짐 (윈도우판과 같음)
     func add(_ a: AlertItem) {
+        let now = Date()
+        for i in view.items.indices where view.items[i].sec - now.timeIntervalSince(view.items[i].at) > AlertPanel.oldKeepSec {
+            view.items[i].at = now.addingTimeInterval(AlertPanel.oldKeepSec - view.items[i].sec)
+        }
         view.items.append(a)
         if view.items.count > AlertPanel.maxCards { view.items.removeFirst(view.items.count - AlertPanel.maxCards) }
         view.animShift = AlertView.cardH(a) + AlertView.gap
