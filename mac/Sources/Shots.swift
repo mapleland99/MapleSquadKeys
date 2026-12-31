@@ -7,7 +7,17 @@ enum Shots {
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        // 창 배경은 창 틀이 그려서 사진에 안 들어감 → 테마 배경색을 깔고 그 위에 (블랙 테마가 하얗게 나오던 것)
+        let size = view.bounds.size
+        let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: rep.pixelsWide, pixelsHigh: rep.pixelsHigh, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        guard let o = out, let ctx = NSGraphicsContext(bitmapImageRep: o) else { return }
+        o.size = size
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+        view.effectiveAppearance.performAsCurrentDrawingAppearance { NSColor.windowBackgroundColor.setFill(); NSRect(origin: .zero, size: size).fill() }
+        rep.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+        try? o.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     static func sampleCfg() -> BuffConfig {
