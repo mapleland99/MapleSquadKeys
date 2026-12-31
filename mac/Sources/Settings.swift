@@ -143,14 +143,18 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
 
         let holdLbl = lbl("유지(초)", 62)
         holdLbl.toolTip = "다시 눌러도 유지: 버프가 이 시간보다 많이 남았을 때 다시 누르면 시간을 그대로 둡니다 (예: 홀리심볼 보충). 0 = 다시 누르면 늘 처음부터"
-        let head = row([lbl("버프 이름", 170), lbl("지속(초)", 62), lbl("미리 알림", 62), lbl("쿨타임(초)", 62), holdLbl, lbl("단축키", 110), lbl("공유", 44), lbl("소리끔", 54), lbl("", 30)])
+        // 1.0.11 윈도우판 표와 같은 순서·모양 (유저 2026-12-31 ‘맥 버프 타이머 목록이 왜 저래, 이미지도 안 보이고’)
+        let head = row([lbl("", 28), lbl("버프 이름", 140), lbl("지속(초)", 56), lbl("쿨타임(초)", 62), lbl("단축키", 104), lbl("미리 알림", 62), holdLbl, lbl("보기", 92), lbl("소리", 56), lbl("", 26)])
+        head.spacing = 6
+        for v in head.arrangedSubviews { (v as? NSTextField)?.alignment = .center }
+        head.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
 
-        list.orientation = .vertical; list.alignment = .leading; list.spacing = 4
+        list.orientation = .vertical; list.alignment = .leading; list.spacing = 0
         let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
         doc.addSubview(list); list.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([list.leadingAnchor.constraint(equalTo: doc.leadingAnchor), list.topAnchor.constraint(equalTo: doc.topAnchor),
                                      list.trailingAnchor.constraint(equalTo: doc.trailingAnchor), list.bottomAnchor.constraint(equalTo: doc.bottomAnchor)])
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.documentView = doc; scroll.drawsBackground = false
+        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.documentView = doc; scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
         scroll.heightAnchor.constraint(equalToConstant: 270).isActive = true
@@ -250,22 +254,59 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             t.textColor = .secondaryLabelColor
             list.addArrangedSubview(t)
         }
+        iconViews = []
         for (i, b) in cfg.buffs.enumerated() {
-            let name = field(b.name, 170, tag: i, sel: #selector(editName(_:)))
-            let sec = field("\(b.seconds)", 62, tag: i, sel: #selector(editSec(_:)))
-            let warn = field("\(b.warn)", 62, tag: i, sel: #selector(editWarn(_:)))
-            let cool = field("\(b.cooldown)", 62, tag: i, sel: #selector(editCool(_:)))
-            let hold = field("\(b.holdSec)", 62, tag: i, sel: #selector(editHold(_:)))
-            let key = NSButton(title: b.key.isEmpty ? "키 정하기" : KeyNames.pretty(b.key), target: self, action: #selector(captureKey(_:)))
-            key.tag = i; key.widthAnchor.constraint(equalToConstant: 110).isActive = true
+            let iv = NSImageView(); iv.imageScaling = .scaleProportionallyUpOrDown
+            iv.widthAnchor.constraint(equalToConstant: 28).isActive = true; iv.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            iv.image = Icons.image(b.icon); iconViews.append((iv, b.icon))
+            let name = cell(b.name, 140, tag: i, sel: #selector(editName(_:)), bold: true, center: false)
+            let sec = cell("\(b.seconds)", 56, tag: i, sel: #selector(editSec(_:)))
+            let cool = cell("\(b.cooldown)", 62, tag: i, sel: #selector(editCool(_:)))
+            let key = NSButton(title: b.key.isEmpty ? "눌러서 정하기" : KeyNames.pretty(b.key), target: self, action: #selector(captureKey(_:)))
+            key.tag = i; key.bezelStyle = .rounded; key.widthAnchor.constraint(equalToConstant: 104).isActive = true
+            if !b.key.isEmpty { key.font = .systemFont(ofSize: 13, weight: .bold) } else { key.font = .systemFont(ofSize: 11); key.contentTintColor = .secondaryLabelColor }
             keyButtons.append(key)
-            let share = NSButton(checkboxWithTitle: "", target: self, action: #selector(togShare(_:))); share.tag = i; share.state = b.share ? .on : .off
-            share.widthAnchor.constraint(equalToConstant: 44).isActive = true
-            let mute = NSButton(checkboxWithTitle: "", target: self, action: #selector(togMute(_:))); mute.tag = i; mute.state = b.mute ? .on : .off
-            mute.widthAnchor.constraint(equalToConstant: 54).isActive = true
+            let warn = cell("\(b.warn)", 62, tag: i, sel: #selector(editWarn(_:)))
+            let hold = cell("\(b.holdSec)", 62, tag: i, sel: #selector(editHold(_:)))
+            let share = pill(b.share ? "파티원과 같이" : "나만 보기", on: b.share, w: 92, tag: i, sel: #selector(togShare(_:)))
+            let mute = pill(b.mute ? "무음" : "소리", on: !b.mute, w: 56, tag: i, sel: #selector(togMute(_:)), green: true)
             let del = NSButton(title: "✕", target: self, action: #selector(remove(_:))); del.tag = i; del.bezelStyle = .inline
-            list.addArrangedSubview(row([name, sec, warn, cool, hold, key, share, mute, del]))
+            del.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            let r = RowView(row([iv, name, sec, cool, key, warn, hold, share, mute, del]), alt: i % 2 == 1)
+            r.widthAnchor.constraint(equalToConstant: 760).isActive = true
+            list.addArrangedSubview(r)
         }
+        if iconViews.contains(where: { $0.0.image == nil && $0.1 > 0 }) { waitIcons(5) }
+    }
+
+    private var iconViews: [(NSImageView, Int)] = []
+    /// 아이콘은 사이트에서 받아 오는 중일 수 있어 잠깐 뒤 다시 채움
+    private func waitIcons(_ n: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self = self else { return }
+            var missing = false
+            for (iv, id) in self.iconViews where iv.image == nil && id > 0 { iv.image = Icons.image(id); if iv.image == nil { missing = true } }
+            if missing && n > 1 { self.waitIcons(n - 1) }
+        }
+    }
+    /// 표 칸: 테두리 없이 글자만 (누르면 고침) — 윈도우판 표처럼
+    private func cell(_ s: String, _ w: CGFloat, tag: Int, sel: Selector, bold: Bool = false, center: Bool = true) -> NSTextField {
+        let f = field(s, w, tag: tag, sel: sel)
+        f.isBordered = false; f.drawsBackground = false; f.focusRingType = .none
+        f.alignment = center ? .center : .left
+        f.font = bold ? .systemFont(ofSize: 13, weight: .bold) : .systemFont(ofSize: 13)
+        return f
+    }
+    static let accent = NSColor(srgbRed: 0.76, green: 0.33, blue: 0.05, alpha: 1)
+    /// 누를 때마다 바뀌는 둥근 버튼 (보기: 파티원과 같이 / 나만 보기 · 소리: 소리 / 무음)
+    private func pill(_ title: String, on: Bool, w: CGFloat, tag: Int, sel: Selector, green: Bool = false) -> NSButton {
+        let b = NSButton(title: title, target: self, action: sel); b.tag = tag; b.bezelStyle = .rounded
+        b.font = .systemFont(ofSize: 11.5, weight: on ? .bold : .regular)
+        if on { b.bezelColor = green ? NSColor.systemGreen.withAlphaComponent(0.25) : SettingsWindow.accent.withAlphaComponent(0.22)
+                b.contentTintColor = green ? NSColor.systemGreen : SettingsWindow.accent }
+        else { b.contentTintColor = .secondaryLabelColor }
+        b.widthAnchor.constraint(equalToConstant: w).isActive = true
+        return b
     }
 
     private func num(_ f: NSTextField, _ lo: Int, _ hi: Int) -> Int { max(lo, min(hi, Int(f.stringValue.trimmingCharacters(in: .whitespaces)) ?? 0)) }
@@ -297,8 +338,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         statusLabel.stringValue = v.isEmpty ? "채팅 여는 키를 지웠습니다" : "채팅 여는 키: \(v)"
     }
     @objc func editHold(_ f: NSTextField) { guard f.tag < cfg.buffs.count else { return }; let v = num(f, 0, 7200); cfg.buffs[f.tag].hold = v > 0 ? v : nil; f.stringValue = "\(v)"; changed() }
-    @objc func togShare(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].share = b.state == .on; changed() }
-    @objc func togMute(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].mute = b.state == .on; changed() }
+    @objc func togShare(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].share.toggle(); changed(); rebuild() }
+    @objc func togMute(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs[b.tag].mute.toggle(); changed(); rebuild() }
     @objc func remove(_ b: NSButton) { guard b.tag < cfg.buffs.count else { return }; cfg.buffs.remove(at: b.tag); changed(); rebuild() }
 
     @objc func addFromCatalog(_ it: NSMenuItem) {
@@ -627,6 +668,30 @@ final class WatchAddSheet: NSWindowController, NSTableViewDataSource, NSTableVie
 }
 
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+/// 버프 표 한 줄: 번갈아 옅은 배경 + 아래 줄
+final class RowView: NSView {
+    let alt: Bool
+    init(_ content: NSStackView, alt: Bool) {
+        self.alt = alt
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        content.spacing = 6
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+                                     content.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+                                     content.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+                                     content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7)])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        (alt ? NSColor.controlBackgroundColor : NSColor.alternatingContentBackgroundColors.last ?? NSColor.controlBackgroundColor).setFill()
+        bounds.fill()
+        NSColor.separatorColor.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
+    }
+}
 
 /// 카드: 둥근 테두리 + 배경 (화이트·블랙 테마 색을 그릴 때마다 맞춤). 안에 세로 스택
 final class CardView: NSView {
