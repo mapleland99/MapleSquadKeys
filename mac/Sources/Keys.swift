@@ -61,9 +61,16 @@ enum KeyNames {
         return p + base
     }
 
+    /// 1.0.11 커맨드 키 (아란 ↓↓+공격 등, 유저 2026-12-31): 키 이름을 ">" 로 이어 저장 — 예: "Down>Down>Ctrl"
+    static func steps(_ s: String) -> [String] { s.components(separatedBy: ">").filter { !$0.isEmpty } }
+    static func isCombo(_ s: String) -> Bool { s.contains(">") }
+    static let comboGap: TimeInterval = 0.6   // 커맨드 키 사이 최대 간격(초)
+
     /// 화면에 보일 이름 (맥 기호)
     static func pretty(_ s: String) -> String {
         if s.isEmpty { return "키 정하기" }
+        if isCombo(s) { return steps(s).map { pretty($0) }.joined(separator: " + ") }
+        if s == "Down" { return "↓" }; if s == "Up" { return "↑" }; if s == "Left" { return "←" }; if s == "Right" { return "→" }
         return s.replacingOccurrences(of: "Option", with: "⌥").replacingOccurrences(of: "Alt", with: "⌥")
             .replacingOccurrences(of: "Ctrl", with: "⌃").replacingOccurrences(of: "Cmd", with: "⌘")
             .replacingOccurrences(of: "Shift", with: "⇧")
@@ -168,8 +175,22 @@ final class KeyWatcher {
         }
     }
 
+    private var hist: [(String, Date)] = []   // 1.0.11 커맨드 키용: 최근 누른 키
     private func match(key: String, flags: NSEvent.ModifierFlags) {
-        for (i, b) in buffs.enumerated() {
+        let now = Date()
+        hist.append((key, now)); if hist.count > 8 { hist.removeFirst(hist.count - 8) }
+        for (i, b) in buffs.enumerated() where KeyNames.isCombo(b.key) {
+            let st = KeyNames.steps(b.key)
+            guard st.count >= 2, st.count <= hist.count else { continue }
+            let tail = Array(hist.suffix(st.count))
+            var ok = true
+            for j in 0..<st.count {
+                if KeyNames.parse(st[j]).key != tail[j].0 { ok = false; break }
+                if j > 0 && tail[j].1.timeIntervalSince(tail[j - 1].1) > KeyNames.comboGap { ok = false; break }
+            }
+            if ok { hist.removeAll(); onBuffKey?(i) }
+        }
+        for (i, b) in buffs.enumerated() where !KeyNames.isCombo(b.key) {
             let (m, k) = KeyNames.parse(b.key)
             if k != key { continue }
             // 정한 수식키가 안 눌렸으면 아님 (수식키 없이 정한 키는 수식키 상관없이)
