@@ -25,7 +25,8 @@ enum Shots {
         c.buffs = [Buff(name: "샤프 아이즈", seconds: 300, key: "S", warn: 5, share: true, icon: 3121002, cooldown: 0, mute: false),
                    Buff(name: "하이퍼 바디", seconds: 300, key: "D", warn: 10, share: false, icon: 1301007, cooldown: 0, mute: false),
                    Buff(name: "메소 가드", seconds: 180, key: "Shift", warn: 5, share: true, icon: 4211005, cooldown: 0, mute: true),
-                   Buff(name: "경쿠 15분", seconds: 900, key: "", warn: 10, share: false, icon: 0, cooldown: 0, mute: false)]
+                   Buff(name: "콤보 드레인", seconds: 120, key: "Down>Down>Ctrl", warn: 10, share: false, icon: 21100005, cooldown: 0, mute: false),
+                   Buff(name: "경쿠 15분", seconds: 900, key: "", warn: 10, share: false, icon: 900200, cooldown: 0, mute: false)]
         c.chars = [CharProfile(name: "기본", buffs: c.buffs), CharProfile(name: "보마", buffs: [])]
         c.cur = 0; c.chatKeys = "F1, F2"
         return c
@@ -37,6 +38,8 @@ enum Shots {
     static func run(dir: String) {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         NSApp.setActivationPolicy(.regular)
+        for b in sampleCfg().buffs { _ = Icons.image(b.icon) }   // 아이콘 미리 받아 두기
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
         for (dark, tag) in [(false, "white"), (true, "black")] {
             NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let s = SettingsWindow(cfg: sampleCfg())
